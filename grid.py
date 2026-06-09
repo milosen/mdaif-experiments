@@ -12,7 +12,7 @@ import numpy as np
 import matplotlib as mpl
 
 
-def plot_state_function(state_function: np.ndarray, adjacency: np.ndarray, n_tiles_per_state: int = 15,
+def plot_state_function_grid(state_function: np.ndarray, adjacency: np.ndarray, n_tiles_per_state: int = 15,
                         ax: plt.Axes = None, cmap: str = "Blues"):
     n = n_tiles_per_state
     single_state_tiles = np.arange(n * n).reshape(n, n)
@@ -54,6 +54,36 @@ def plot_state_function(state_function: np.ndarray, adjacency: np.ndarray, n_til
     masked_func = np.ma.masked_where(total_mask, func_enlarged)
 
     pcm = ax.imshow(masked_func, cmap=cmap)
+
+    ax.tick_params(
+        axis='both',  # changes apply to the x-axis
+        which='both',  # both major and minor ticks are affected
+        bottom=False,  # ticks along the bottom edge are off
+        top=False,  # ticks along the top edge are off
+        left=False,  # ticks along the bottom edge are off
+        right=False,  # ticks along the top edge are off
+        labelbottom=False,
+        labelleft=False)  # labels along the bottom edge are off
+
+    ax.set_facecolor('grey')
+
+    return pcm
+
+
+def plot_state_function(state_function: np.ndarray, adjacency: np.ndarray, n_tiles_per_state: int = 15,
+                        ax: plt.Axes = None, cmap: str = "Blues"):
+    n = n_tiles_per_state
+    i, j = state_function.shape
+
+    a_shape = adjacency.shape
+    assert len(a_shape) == 2
+    assert a_shape[0] == a_shape[1]
+
+    assert i*j == a_shape[0]
+
+    func_enlarged = np.pad(np.repeat(np.repeat(state_function, n, axis=0), n, axis=1), 1, mode="edge")
+
+    pcm = ax.imshow(func_enlarged, cmap=cmap)
 
     ax.tick_params(
         axis='both',  # changes apply to the x-axis
