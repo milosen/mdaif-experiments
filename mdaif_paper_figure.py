@@ -509,7 +509,7 @@ def main():
     ax_conv.set_xscale("log")
     ax_conv.set_yscale("log")
     ax_conv.set_xlabel(r"iteration $k$")
-    ax_conv.set_ylabel(r"$\Gamma(q^k) - \Gamma^\star$")
+    ax_conv.set_ylabel(r"$\Gamma(\rho^k) - \Gamma^\star$")
     ax_conv.set_title(r"\textbf{A}\quad\quad EFE convergence", loc="left", pad=30)
     ax_conv.legend(frameon=False, fontsize=22)
     ax_conv.spines[["top", "right"]].set_visible(False)
@@ -536,7 +536,7 @@ def main():
         ax.set_title(r"RL,\ $t=" + f"{t}$")
 
     fig.colorbar(last_im_occ, ax=ax_snaps + ax_snaps_rl,
-                 shrink=0.6, pad=0.02, label=r"$\mu_t(s)$")
+                 shrink=0.6, pad=0.02, label=r"$\rho_t(s)$")
 
     # risk-ambiguity data kept in code but not rendered:
     # alphas/mass/risk/occ_lo/occ_hi/ambiguous
