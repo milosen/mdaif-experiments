@@ -166,6 +166,19 @@ def manhattan_pref(n, goal, alpha):
 # --------------------------------------------------------------------------- #
 def md_aif(T, q0, log_pref, horizon, n_iters=300, eta=0.2,
            use_novelty=True, pi_min=1e-3, pi_init=None, decay=True):
+    r"""Mirror-descent EFE minimization (Algorithm 1): softmax dynamic programming.
+
+    Each iteration linearizes Gamma at the current occupancy, giving the reward
+    r_t = -ell0 + nov with novelty nov = -log rho_t (the epistemic term), then
+    does one backward soft-Q sweep and a softmax policy update with generator Psi.
+
+    ``use_novelty=False`` drops the epistemic term (nov=0), yielding the **RL**
+    baseline: soft value iteration on the preference-only reward -- still mirror
+    regularized, not un-regularized. ``decay`` uses eta_k = eta/sqrt(1+k); the
+    paper's runs pass ``decay=False`` for a constant step size. Iterates are
+    floored at ``pi_min`` to stay interior. Returns (pi, final occupancy, Gamma
+    history over iterations).
+    """
     S, A, _ = T.shape
     H = horizon
     ell0 = -log_pref
@@ -440,8 +453,21 @@ def efe_value(T, q0, log_pref, pi, horizon):
 
 
 def _dacosta_policy(model, q0, horizon, T_dc, N_mc, rng):
-    """Myopic Da Costa AIF policy (planning horizon ``T_dc``), broadcast over the
-    full horizon; MC sequence sampling when ``N_mc`` is set, else exact."""
+    r"""Myopic Da Costa (2020) active-inference baseline.
+
+    For every state s in parallel (the batched identity belief), roll the
+    predicted state belief forward under ``model`` (the true kernel where given,
+    else the current estimate) over a fixed lookahead ``T_dc``, and score each
+    action sequence by its accumulated predicted-state negentropy
+    G(seq|s) = sum_{t'=1..T_dc} sum_{s'} b_{t'}(s') log b_{t'}(s'). The policy is
+    pi(a|s) ~ sum_{seq: a0=a} exp(-G(seq|s)), i.e. a softmax over -EFE marginalised
+    to the first action, then held fixed over the full ``horizon`` (myopic: it is
+    NOT replanned per step and its lookahead does not grow with ``horizon``).
+
+    This scores state-transition information gain only -- it does not include any
+    observation-ambiguity term. ``N_mc=None`` enumerates all A**T_dc sequences
+    exactly; otherwise ``N_mc`` sequences are sampled from ``rng``.
+    """
     S, A, _ = model.shape
     if N_mc is None:
         import itertools
