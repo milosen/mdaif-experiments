@@ -1,8 +1,25 @@
 r"""
-Paper figure: MD-AIF on gridworld environments.
+Paper figure: MD-AIF on gridworld environments (reproduces Fig. 2).
 
-  Row A  -- 5x5 gridworld: EFE convergence | MD-AIF/RL occupancy sweeps over t
-  Row B  -- 10x10 gridworld: interleaved model learning (mean TV + per-state heatmaps)
+Rows of the figure:
+
+  Row A -- 5x5 deterministic grid: EFE convergence (MD-AIF vs. RL vs. Euclidean
+           EFE gradient descent, with the O(1/k) rate) and the MD-AIF/RL
+           imagined occupancy sweeps over t.
+  Row B -- 10x10 deterministic grid, uniform preference (pure epistemic drive):
+           interleaved model learning (mean TV error + per-state heatmaps) for
+           MD-AIF, RL, EFE gradient descent, and the myopic Da Costa AIF
+           baselines (T=3 exact, T=5 Monte Carlo).
+  Row C -- 10x10 stochastic POMDP (slippery full-support dynamics + ambiguous
+           emission E(o|s)): EFE optimisation over long horizons, showing soft
+           dynamic programming (MD-AIF) reaches the optimum while Euclidean
+           gradient descent and myopic AIF stall, with the gap growing in H.
+
+All experiments are deterministic given ``seed=0`` and use a constant step size
+eta=0.05. Results are cached in ``cache/`` keyed by a hash of hyperparameters;
+delete a cache file (or change a hyperparameter) to force recomputation.
+
+Run:  python mdaif_paper_figure.py   ->  out/paper_figure.{pdf,png}
 """
 import numpy as np
 import matplotlib as mpl
@@ -98,6 +115,31 @@ def build_emission(n=5, ambig=0.3, floor=1e-3):
     E = E + floor
     E /= E.sum(-1, keepdims=True)
     return E
+
+
+def ambiguity_cost(E, prior=None):
+    r"""Per-state ambiguity cost that the EFE assigns under emission ``E(o|s)``.
+
+    Reading off the general EFE integrand (Eq. (efe-general) in the paper), the
+    linear latent-MDP cost with a *uniform* observation preference is
+    $\ell(s)=\mathbb E_{o\sim E(\cdot|s)}\big[-\log\nu(s|o)-\log E(o|s)\big]$,
+    i.e. the state--observation ambiguity: the emission entropy
+    $\mathcal H(E(\cdot|s))$ plus the expected surprise of the exact-posterior
+    recognition density $\nu(s|o)\propto E(o|s)\,\text{prior}(s)$. States with
+    sharp, distinctive emissions are cheap; confusable states are costly. This
+    is what makes the task a genuine POMDP objective rather than a fully
+    observed one -- the emission enters the reward. Returns $\ell$ of shape (S,).
+    """
+    S = E.shape[0]
+    prior = np.full(S, 1.0 / S) if prior is None else prior
+    Em = np.clip(E, EPS, None)
+    # exact-posterior recognition density nu(s|o) ~ E(o|s) prior(s)
+    joint = Em * prior[:, None]                 # (s, o)
+    nu = joint / np.clip(joint.sum(0, keepdims=True), EPS, None)   # nu(s|o)
+    nu = np.clip(nu, EPS, None)
+    # ell(s) = sum_o E(o|s) [ -log nu(s|o) - log E(o|s) ]
+    ell = (Em * (-np.log(nu.T) - np.log(Em))).sum(1)              # (S,)
+    return ell
 
 
 def full_grid_adjacency(n=5):
@@ -343,58 +385,16 @@ def run_model_learning(n, T_true, start, log_pref,
         return dict(mean=np.array(mean_err), max=np.array(max_err),
                     per_state=per_state)
 
-    def _dacosta_pi_exact(model, T_dc):
-        """Exact DaCosta's AIF policy via full enumeration (feasible for T_dc <= 4)."""
-        import itertools
-        seqs = np.array(list(itertools.product(range(A), repeat=T_dc)))
-        first_a = seqs[:, 0]
-        b = np.eye(S)[None].repeat(len(seqs), axis=0)   # (n_seqs, S, S)
-        G = np.zeros((len(seqs), S))
-        for step in range(T_dc):
-            T_mats = np.transpose(model[:, seqs[:, step], :], (1, 0, 2))  # (n_seqs, S, S)
-            b = np.einsum('mks,mst->mkt', b, T_mats)
-            bm = np.clip(b, EPS, None)
-            G += (bm * np.log(bm)).sum(-1)
-        log_pi = np.full((S, A), -np.inf)
-        for a in range(A):
-            g_a = -G[first_a == a]
-            log_pi[:, a] = g_a.max(0) + np.log(np.exp(g_a - g_a.max(0)).sum(0))
-        log_pi -= log_pi.max(-1, keepdims=True)
-        pi_sa = np.exp(log_pi); pi_sa /= pi_sa.sum(-1, keepdims=True)
-        return np.broadcast_to(pi_sa[None], (H + 1, S, A)).copy()
-
-    def _dacosta_pi_mc(model, T_dc, N_mc, dc_rng):
-        """Monte Carlo DaCosta policy — samples N_mc random sequences."""
-        seqs = dc_rng.integers(0, A, size=(N_mc, T_dc))
-        first_a = seqs[:, 0]
-        b = np.eye(S)[None].repeat(N_mc, axis=0)        # (N_mc, S, S)
-        G = np.zeros((N_mc, S))
-        for step in range(T_dc):
-            T_mats = np.transpose(model[:, seqs[:, step], :], (1, 0, 2))
-            b = np.einsum('mks,mst->mkt', b, T_mats)
-            bm = np.clip(b, EPS, None)
-            G += (bm * np.log(bm)).sum(-1)
-        log_pi = np.full((S, A), -np.inf)
-        for a in range(A):
-            g_a = -G[first_a == a]
-            if len(g_a):
-                log_pi[:, a] = g_a.max(0) + np.log(np.exp(g_a - g_a.max(0)).sum(0))
-        log_pi -= log_pi.max(-1, keepdims=True)
-        pi_sa = np.exp(log_pi); pi_sa /= pi_sa.sum(-1, keepdims=True)
-        return np.broadcast_to(pi_sa[None], (H + 1, S, A)).copy()
-
     def run_dacosta_loop(T_dc, N_mc=None):
         """DaCosta agent with planning horizon T_dc.
-        Exact enumeration for T_dc<=4; MC sampling (N_mc sequences) otherwise."""
+        Exact enumeration when N_mc is None; MC sampling (N_mc sequences) otherwise."""
         dc_rng = np.random.default_rng(42)
         N = np.zeros((S, A, S))
         hat = fit_transition(N, alpha)
         mean_err, max_err = [prior_err], [prior_err]
 
         def pi_fn(model):
-            if N_mc is None:
-                return _dacosta_pi_exact(model, T_dc)
-            return _dacosta_pi_mc(model, T_dc, N_mc, dc_rng)
+            return _dacosta_policy(model, q0, H, T_dc, N_mc, dc_rng)
 
         if interleaved:
             pi = pi_fn(hat)
@@ -420,94 +420,6 @@ def run_model_learning(n, T_true, start, log_pref,
     D3_ = run_dacosta_loop(T_dc=3)
     D10_ = run_dacosta_loop(T_dc=5, N_mc=100)
     return A_, G_, E_, D3_, D10_, prior_err
-
-
-# --------------------------------------------------------------------------- #
-#  Stochastic POMDP model learning (belief-state counts via known emission E)  #
-# --------------------------------------------------------------------------- #
-def sample_episodes_pomdp(pi, T_true, E, start, H, episodes, rng, hat):
-    r"""Roll out ``pi`` in the POMDP for ``episodes`` episodes of length ``H``.
-
-    Dynamics ``T_true`` and emission ``E(o|s)`` are the true environment; the
-    agent does not see the state. At each step it emits $o\sim E(\cdot|s)$,
-    forms the recognition belief $\nu(s|o)\propto E(o|s)\,\text{pred}(s)$ where
-    the one-step prediction uses its *current* model estimate ``hat``, and acts
-    through $\pi_t$ marginalised over that belief. Consecutive beliefs give a
-    soft transition count $N[s,a,s'] \mathrel{+}= \nu_t(s)\,\pi_t(a|s)\,\nu_{t+1}(s')$,
-    the belief-state analogue of the observed-transition count.
-    """
-    S, A, _ = T_true.shape
-    N = np.zeros((S, A, S))
-    for _ in range(episodes):
-        s = start
-        pred = np.zeros(S); pred[start] = 1.0            # prior belief over s_0
-        o = rng.choice(S, p=E[s])
-        b = E[:, o] * pred; b = b / (b.sum() + EPS)      # nu(s|o_0)
-        for t in range(H):
-            # act through pi marginalised over the current belief
-            pa = np.einsum("s,sa->a", b, pi[t])
-            pa = pa / (pa.sum() + EPS)
-            a = rng.choice(A, p=pa)
-            # true dynamics + emission
-            s = rng.choice(S, p=T_true[s, a])
-            o = rng.choice(S, p=E[s])
-            # predict with the estimated model, then correct with the observation
-            pred = np.einsum("s,sx->x", b, hat[:, a, :])
-            b_next = E[:, o] * pred
-            b_next = b_next / (b_next.sum() + EPS)        # nu(s'|o')
-            # soft (belief-weighted) transition count
-            N[:, a, :] += np.outer(b, b_next)
-            b = b_next
-    return N
-
-
-def run_model_learning_pomdp(n, T_true, E, start, log_pref, seed=0):
-    r"""POMDP counterpart of :func:`run_model_learning` (interleaved loop).
-
-    Same 10x10 grid, but slippery dynamics and ambiguous observations; the
-    agent fits $\hat p$ from belief-state soft counts using the known emission
-    $E$. Model error is $\overline{\mathrm{TV}}(\hat p, p^\star)$ as before.
-    """
-    S, A = n * n, 4
-    q0 = np.eye(S)[start]
-    H, K, eta = 25, 120, 0.05
-    R, alpha, episodes = 20, 1e-3, 5
-    prior_err = (S - 1) / S
-    rng = np.random.default_rng(seed)
-
-    def record(N):
-        per_sa = 0.5 * np.abs(fit_transition(N, alpha) - T_true).sum(-1)
-        return per_sa.mean(), per_sa.max()
-
-    def run_planner(kind):
-        N = np.zeros((S, A, S))
-        hat = fit_transition(N, alpha)
-        mean_err, max_err = [prior_err], [prior_err]
-        pi_warm = np.full((H + 1, S, A), 1.0 / A)
-        logits_warm = np.zeros((H + 1, S, A))
-        for step in range(R * K):
-            if kind in ("mdaif", "rl"):
-                pi_warm, _, _ = md_aif(hat, q0, log_pref, H, n_iters=1, eta=eta,
-                                       use_novelty=(kind == "mdaif"),
-                                       pi_init=pi_warm, decay=False)
-                pi_step = pi_warm
-            else:  # grad
-                pi_step, logits_warm, _ = grad_efe(hat, q0, log_pref, H, n_iters=1,
-                                                   eta=eta, return_pi=True,
-                                                   logits_init=logits_warm)
-            if (step + 1) % K == 0:
-                N += sample_episodes_pomdp(pi_step, T_true, E, start, H,
-                                           episodes, rng, hat)
-                hat = fit_transition(N, alpha)
-                m, mx = record(N); mean_err.append(m); max_err.append(mx)
-        per_state = (0.5 * np.abs(hat - T_true).sum(-1)).mean(1)
-        return dict(mean=np.array(mean_err), max=np.array(max_err),
-                    per_state=per_state)
-
-    A_ = run_planner("mdaif")
-    G_ = run_planner("rl")
-    E_ = run_planner("grad")
-    return A_, G_, E_, prior_err
 
 
 # --------------------------------------------------------------------------- #
@@ -555,16 +467,27 @@ def _dacosta_policy(model, q0, horizon, T_dc, N_mc, rng):
 
 
 def run_stochastic_convergence(n, slip=0.15, ambig=0.3, seed=0):
-    r"""Convergence of EFE minimization on a stochastic POMDP grid (uniform
-    preference -> pure epistemic drive). Left panel: gap $\Gamma(\rho^k)-\Gamma^\star$
-    vs iteration for MD-AIF, EFE gradient descent, and myopic Da Costa AIF.
-    Right panel: final gap vs planning horizon $H$, showing the gradient/myopic
-    gap grows with horizon while MD-AIF stays near-optimal.
+    r"""Convergence of EFE minimization on a stochastic **POMDP** grid.
+
+    The environment is slippery (full-support kernel ``T``) *and* partially
+    observed through an ambiguous emission ``E(o|s)``. Under a uniform
+    observation preference the EFE is the sum of the state--observation
+    *ambiguity* cost :func:`ambiguity_cost` (the emission enters the reward) and
+    the epistemic negative state-marginal entropy $-\sum_t\mathcal H(\rho_t)$ --
+    a genuine POMDP objective, not a fully observed one.
+
+    Left panel: gap $\Gamma(\rho^k)-\Gamma^\star$ vs iteration for MD-AIF, EFE
+    gradient descent, and myopic Da Costa AIF. Right panel: final gap vs planning
+    horizon $H$, showing the gradient/myopic gap grows with horizon while MD-AIF
+    (soft dynamic programming) stays near-optimal.
     """
     start = 0
     q0 = np.eye(n * n)[start]
-    log_pref = np.zeros(n * n)                 # uniform: pure epistemic
     T = build_stochastic_grid_kernel(n, slip=slip)
+    E = build_emission(n, ambig=ambig)
+    # EFE cost ell(s) = state-observation ambiguity under E; log_pref = -ell so
+    # the same optimizers minimize ambiguity + epistemic entropy (the POMDP EFE).
+    log_pref = -ambiguity_cost(E)
     rng = np.random.default_rng(seed)
 
     # --- left: convergence at a long horizon ---
