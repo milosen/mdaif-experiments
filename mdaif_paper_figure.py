@@ -246,9 +246,9 @@ def run_basic(n, T, start, log_pref):
     q0 = np.eye(n * n)[start]
 
     pi_a, q_a, G_a = md_aif(T, q0, log_pref, H, n_iters=K, eta=eta,
-                             use_novelty=True)
+                             use_novelty=True, decay=False)
     pi_b, q_b, G_b = md_aif(T, q0, log_pref, H, n_iters=K, eta=eta,
-                             use_novelty=False)
+                             use_novelty=False, decay=False)
     G_grad = grad_efe(T, q0, log_pref, H, n_iters=K, eta=0.05)
 
     # Per-step occupancy snapshots at k=K for selected timesteps
@@ -569,7 +569,7 @@ def run_stochastic_convergence(n, slip=0.15, ambig=0.3, seed=0):
 
     # --- left: convergence at a long horizon ---
     H, K, eta = 25, 100, 0.05
-    _, _, G_md   = md_aif(T, q0, log_pref, H, n_iters=K, eta=eta, use_novelty=True)
+    _, _, G_md   = md_aif(T, q0, log_pref, H, n_iters=K, eta=eta, use_novelty=True, decay=False)
     G_grad       = grad_efe(T, q0, log_pref, H, n_iters=K, eta=eta)
     pi_dc        = _dacosta_policy(T, q0, H, T_dc=3, N_mc=None, rng=rng)
     G_dc_flat    = efe_value(T, q0, log_pref, pi_dc, H)     # myopic: fixed policy
@@ -579,7 +579,7 @@ def run_stochastic_convergence(n, slip=0.15, ambig=0.3, seed=0):
     horizons = [5, 10, 15, 20, 25, 30, 40]
     gap_md, gap_grad, gap_dc = [], [], []
     for Hh in horizons:
-        _, _, g_a = md_aif(T, q0, log_pref, Hh, n_iters=K, eta=eta, use_novelty=True)
+        _, _, g_a = md_aif(T, q0, log_pref, Hh, n_iters=K, eta=eta, use_novelty=True, decay=False)
         g_g        = grad_efe(T, q0, log_pref, Hh, n_iters=K, eta=eta)
         pdc        = _dacosta_policy(T, q0, Hh, T_dc=3, N_mc=None, rng=rng)
         g_dc       = efe_value(T, q0, log_pref, pdc, Hh)
