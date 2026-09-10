@@ -819,8 +819,6 @@ def main():
     ax_sc_conv.set_ylabel(r"$\Gamma(\rho^k) - \Gamma^\star$")
     ax_sc_conv.set_title(r"\textbf{C}\quad stochastic POMDP: EFE optimisation ($H{=}" + f"{Hc}$)",
                          loc="left", pad=18)
-    ax_sc_conv.legend(frameon=False, fontsize=18, loc="center left",
-                      bbox_to_anchor=(0.02, 0.42))
     ax_sc_conv.spines[["top", "right"]].set_visible(False)
 
     Hs = SC["horizons"]
