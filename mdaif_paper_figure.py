@@ -739,7 +739,6 @@ def main():
     ax_conv.set_xlabel(r"iteration $k$")
     ax_conv.set_ylabel(r"$\Gamma(\rho^k) - \Gamma^\star$")
     ax_conv.set_title(r"\textbf{A}\quad\quad EFE convergence", loc="left", pad=30)
-    ax_conv.legend(frameon=False, fontsize=22)
     ax_conv.spines[["top", "right"]].set_visible(False)
 
     # ---------------------------------------------------------------------- #
@@ -833,12 +832,17 @@ def main():
     ax_sc_horiz.set_title(r"gap grows with horizon", loc="left", pad=18)
     ax_sc_horiz.spines[["top", "right"]].set_visible(False)
 
-    # Single legend row spanning full width
+    # Single legend row spanning full width (includes the O(1/k) rate from A)
     handles, labels = ax_mean.get_legend_handles_labels()
+    h_conv, l_conv = ax_conv.get_legend_handles_labels()
+    for h, l in zip(h_conv, l_conv):
+        if l not in labels:
+            handles.append(h)
+            labels.append(l)
     ax_L0 = axd["L0"]
     ax_L0.axis("off")
     ax_L0.legend(handles, labels, frameon=False, fontsize=22,
-                 loc="center", ncol=5, borderaxespad=0)
+                 loc="center", ncol=len(labels), borderaxespad=0)
 
     fig.savefig("out/paper_figure.png", dpi=150)
     fig.savefig("out/paper_figure.pdf")
