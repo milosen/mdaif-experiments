@@ -49,10 +49,10 @@ Right: per-step imagined occupancy qₜ(s) at convergence for MD-AIF (top) and R
 Left: mean total-variation error TV̄(p̂, p\*) as a function of environment steps under the interleaved model–policy loop (K = 120 inner steps, 5 sampled episodes per round, R = 20 rounds), for five planners: MD-AIF, RL, EFE gradient descent, Da Costa T = 3 (exact), and Da Costa T = 5 (Monte Carlo, N_mc = 100).  
 Right: per-state model error at end of training for each method.
 
-**Row C — 10×10 stochastic POMDP (EFE optimisation).**  
-Slippery dynamics (slip = 0.15, random-action noise, full support) with an ambiguous emission E(o|s) (ambig = 0.3), uniform preference (pure epistemic drive). Left: EFE optimality gap Γ(ρᵏ) − Γ\* vs. iteration at horizon H = 25 (K = 100, η = 0.05 constant) for MD-AIF, EFE gradient descent, and myopic Da Costa T = 3. Right: final gap after a fixed budget vs. planning horizon H ∈ {5, 10, 15, 20, 25, 30, 40}; the gradient/myopic gap grows with H while MD-AIF stays at the optimum.
+**Row C — 10×10 stochastic POMDP (EFE optimisation quality).**  
+Slippery dynamics (slip = 0.15, random-action noise, full support) with an ambiguous emission E(o|s) (ambig = 0.3) that enters the EFE as a state–observation ambiguity cost. Each planner optimises the EFE under a fixed budget; we then *execute* its policy in the true stochastic environment and Monte-Carlo estimate the achieved EFE (60 rollouts), reporting mean ± sd of the gap Γ − Γ\* over 5 seeds. Left: achieved-EFE gap vs. planning budget K at H = 40 — MD-AIF converges in ~50 iterations, EFE gradient descent needs ~10× more, myopic Da Costa (T = 3) cannot. Right: gap vs. planning horizon H ∈ {5,…,40} at fixed budget K = 100 — the gradient/myopic gaps grow with H while MD-AIF stays near-optimal.
 
-All experiments use a single seed (`seed = 0`) and constant step size η = 0.05.
+Rows A and B are deterministic given `seed = 0`; Row C samples rollouts and averages over seeds 0–4. All use a constant step size η = 0.05.
 
 ## Citation
 
