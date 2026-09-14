@@ -518,7 +518,7 @@ def mc_efe_rollout(pi, T_true, log_pref, start, H, n_roll, rng):
 
 
 def run_pomdp_efe_optimization(n, slip=0.15, ambig=0.3, seeds=(0, 1, 2, 3, 4),
-                               n_roll=60):
+                               n_roll=300):
     r"""Row C: planning quality on a stochastic **POMDP** grid, with seed bands.
 
     Environment: slippery full-support kernel + ambiguous emission E(o|s), whose
@@ -567,15 +567,18 @@ def run_pomdp_efe_optimization(n, slip=0.15, ambig=0.3, seeds=(0, 1, 2, 3, 4),
                          for s in seeds])
 
     # --- budget panel: fixed long horizon, sweep planning budget K ---
+    # Reference Gamma* is the single best achieved EFE at this horizon across all
+    # methods, budgets and seeds (a fixed optimum estimate), so the gap is
+    # comparable across K rather than jittering with a per-point minimum.
     H_budget = 40
     budgets = [10, 25, 50, 100, 200, 400, 800]
     budget_vals = {m: np.stack([evaluate(m, H_budget, K) for K in budgets])
                    for m in methods}                      # (n_K, n_seeds)
-    # Da Costa is budget-free (fixed lookahead); broadcast its single value.
-    gstar_b = np.array([min(budget_vals[m][i].min() for m in methods)
-                        for i in range(len(budgets))])
+    gstar_b = min(budget_vals[m].min() for m in methods)
 
     # --- horizon panel: fixed budget, sweep horizon H ---
+    # Gamma* is horizon-dependent (the objective scales with H), so here it is the
+    # best achieved EFE at each H across methods and seeds.
     K_fixed = 100
     horizons = [5, 10, 15, 20, 25, 30, 40]
     horiz_vals = {m: np.stack([evaluate(m, H, K_fixed) for H in horizons])
@@ -587,8 +590,8 @@ def run_pomdp_efe_optimization(n, slip=0.15, ambig=0.3, seeds=(0, 1, 2, 3, 4),
                H_budget=H_budget, K_fixed=K_fixed, seeds=np.array(list(seeds)),
                slip=slip, ambig=ambig)
     for m in methods:
-        gap_b = budget_vals[m] - gstar_b[:, None]         # (n_K, n_seeds)
-        gap_h = horiz_vals[m]  - gstar_h[:, None]
+        gap_b = budget_vals[m] - gstar_b                  # (n_K, n_seeds), scalar ref
+        gap_h = horiz_vals[m]  - gstar_h[:, None]         # (n_H, n_seeds), per-H ref
         out[f"{m}_budget_mean"] = gap_b.mean(1); out[f"{m}_budget_std"] = gap_b.std(1)
         out[f"{m}_horiz_mean"]  = gap_h.mean(1); out[f"{m}_horiz_std"]  = gap_h.std(1)
     return out
