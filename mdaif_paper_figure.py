@@ -812,9 +812,9 @@ def main():
     ]
     fig, axd = plt.subplot_mosaic(
         mosaic,
-        figsize=(20, 9.5),
+        figsize=(24, 9.4),
         layout="constrained",
-        width_ratios=[2.2, 1, 1, 1, 1, 1],
+        width_ratios=[2.6, 1, 1, 1, 1, 1],
         height_ratios=[1, 1, 1, 1, 0.25],
     )
 
@@ -857,7 +857,7 @@ def main():
 
     for ax, q_snap, t in zip(ax_snaps, q_snaps, t_steps):
         im = plot_state_function(q_snap, Adj, ax=ax, cmap="Blues")
-        im.set_clim(0, _vmax_snap); ax.set_aspect("auto")   # fill the cell
+        im.set_clim(0, _vmax_snap)
         mark(ax, n, goal,  "*", "gold")
         mark(ax, n, start, "o", "white")
         ax.set_title(r"MD-AIF,\ $t=" + f"{t}$")
@@ -865,7 +865,7 @@ def main():
     last_im_occ = None
     for ax, q_snap, t in zip(ax_snaps_rl, q_snaps_rl, t_steps):
         last_im_occ = plot_state_function(q_snap, Adj, ax=ax, cmap="Blues")
-        last_im_occ.set_clim(0, _vmax_snap); ax.set_aspect("auto")
+        last_im_occ.set_clim(0, _vmax_snap)
         mark(ax, n, goal,  "*", "gold")
         mark(ax, n, start, "o", "white")
         ax.set_title(r"RL,\ $t=" + f"{t}$")
@@ -903,7 +903,7 @@ def main():
     last_im = None
     for ax, data, title in zip(hm_axes, hm_data, hm_titles):
         last_im = plot_state_function(data.reshape(n10, n10), Adj10, ax=ax, cmap="Reds")
-        last_im.set_clim(0, vmax_c); ax.set_aspect("auto")   # fill the cell
+        last_im.set_clim(0, vmax_c)
         mark(ax, n10, goal10,  "*", "gold")
         mark(ax, n10, start10, "o", "white")
         ax.set_title(title)
