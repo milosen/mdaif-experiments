@@ -10,20 +10,24 @@ Rows of the figure:
            interleaved model learning (mean TV error + per-state heatmaps) for
            MD-AIF, RL, EFE gradient descent, and the myopic Da Costa AIF
            baselines (T=3 exact, T=5 Monte Carlo).
-  Row C -- 10x10 stochastic POMDP (slippery full-support dynamics + ambiguous
-           emission E(o|s) entering the EFE as an ambiguity cost): EFE
-           optimisation QUALITY, measured by the EFE each planner's policy
-           *achieves* when executed in the true stochastic environment
-           (Monte-Carlo over sampled rollouts -> genuine per-seed band, mean+/-sd
-           over 5 seeds). Left: achieved-EFE gap vs planning budget K at a long
-           horizon -- MD-AIF converges in ~50 iterations, EFE gradient descent
-           needs 10x more, myopic AIF cannot. Right: gap vs horizon H at fixed
-           budget -- grad/myopic gaps grow with H while MD-AIF stays near-optimal.
+  Row C -- 10x10 stochastic POMDP (slippery full-support dynamics, NO transition
+           floor since slip already gives full support; ambiguous emission E(o|s)
+           with ambig=0.05 entering the EFE as an ambiguity cost). Three panels:
+           P) achieved-EFE gap vs planning budget K at H=40 -- computed EXACTLY
+              (deterministic occupancy propagation, no sampling -> zero variance);
+              MD-AIF converges in ~50 iterations, EFE-grad needs 10x more, myopic
+              AIF cannot.
+           Q) exact achieved-EFE gap vs horizon H at fixed budget -- grad/myopic
+              gaps grow with H while MD-AIF stays at the optimum.
+           R) closed-loop POMDP MODEL LEARNING: belief-filtered rollouts fit p_hat
+              from soft counts; mean+/-sd of TV(p_hat,p*) over 5 seeds. Here
+              samples are essential (they test data collection + model fit).
+              MD-AIF best, RL (no epistemic term) worst.
 
-Rows A and B are deterministic given ``seed=0``; Row C samples rollouts, so it
-averages over seeds (0..4). All use a constant step size eta=0.05. Results are
-cached in ``cache/`` keyed by a hash of hyperparameters; delete a cache file (or
-change a hyperparameter) to force recomputation.
+Rows A, B and Row C's exact EFE panels (P,Q) are deterministic; only Row C's
+model-learning panel (R) samples, so it averages over 5 seeds. All use a constant
+step size eta=0.05. Results are cached in ``cache/`` keyed by a hash of
+hyperparameters; delete a cache file (or change a hyperparameter) to recompute.
 
 Run:  python mdaif_paper_figure.py   ->  out/paper_figure.{pdf,png}
 """
@@ -485,49 +489,36 @@ def _dacosta_policy(model, q0, horizon, T_dc, N_mc, rng):
     return np.broadcast_to(pi_sa[None], (horizon + 1, S, A)).copy()
 
 
-def mc_efe_rollout(pi, T_true, log_pref, start, H, n_roll, rng):
-    r"""Monte-Carlo estimate of the achieved EFE Gamma of a fixed planned policy
-    ``pi`` when *executed* in the true stochastic environment ``T_true``.
+def efe_exact(pi, T_true, log_pref, q0, H):
+    r"""Exact achieved EFE Gamma of a fixed policy ``pi`` in kernel ``T_true``.
 
-    Rolls out ``n_roll`` trajectories (states sampled from the slippery kernel),
-    estimates the visited-state occupancy rho_t empirically from them, and scores
-    Gamma = sum_t E[ ell0(s_t) + log rho_t(s_t) ] = <ell, mu> - sum_t H(rho_t),
-    the same objective ``md_aif`` reports. Because transitions are sampled, the
-    estimate varies with the RNG seed -- this is what turns Row C into a genuine
-    stochastic experiment with a per-seed spread, rather than a deterministic
-    planning number.
+    Propagates the occupancy rho_t forward *deterministically* under the policy
+    (rho_{t+1} = sum_{s,a} T(s,a,s') pi_t(a|s) rho_t(s)) and scores the same
+    objective md_aif reports, Gamma = sum_t rho_t . (ell0 + log rho_t) =
+    <ell, mu> - sum_t H(rho_t). No sampling: given the kernel this is the exact
+    EFE the executed policy attains, so the planning comparison carries no
+    Monte-Carlo variance.
     """
     S, A, _ = T_true.shape
     ell0 = -log_pref
-    counts = np.zeros((H + 1, S))
-    trajs = []
-    for _ in range(n_roll):
-        s = start; seq = []
-        for t in range(H + 1):
-            counts[t, s] += 1; seq.append(s)
-            if t < H:
-                a = rng.choice(A, p=pi[t, s])
-                s = rng.choice(S, p=T_true[s, a])
-        trajs.append(seq)
-    rho = np.clip(counts / counts.sum(1, keepdims=True), EPS, None)
-    G = 0.0
-    for seq in trajs:
-        for t, s in enumerate(seq):
-            G += ell0[s] + np.log(rho[t, s])
-    return G / n_roll
+    rho = np.zeros((H + 1, S)); rho[0] = q0
+    for t in range(H):
+        rho[t + 1] = np.einsum("sa,sax->x", rho[t][:, None] * pi[t], T_true)
+    rm = np.clip(rho, EPS, None)
+    return float(np.sum(rho * (ell0[None] + np.log(rm))))
 
 
-def run_pomdp_efe_optimization(n, slip=0.15, ambig=0.3, seeds=(0, 1, 2, 3, 4),
-                               n_roll=300):
-    r"""Row C: planning quality on a stochastic **POMDP** grid, with seed bands.
+def run_pomdp_efe_optimization(n, slip=0.15, ambig=0.05, seeds=(0, 1, 2, 3, 4)):
+    r"""Row C: planning quality on a stochastic **POMDP** grid.
 
-    Environment: slippery full-support kernel + ambiguous emission E(o|s), whose
+    Environment: slippery full-support kernel (the slip mixing already gives full
+    support, so no transition floor is added) + ambiguous emission E(o|s), whose
     ambiguity cost :func:`ambiguity_cost` plus the epistemic negentropy make the
     EFE a genuine POMDP objective. Each planner (MD-AIF, EFE gradient descent,
-    myopic Da Costa AIF) optimises that EFE under a fixed iteration budget; we
-    then *execute* the planned policy in the true stochastic environment and
-    Monte-Carlo estimate its achieved EFE (:func:`mc_efe_rollout`). Seeds vary the
-    sampled evaluation rollouts, giving mean +/- std bands.
+    myopic Da Costa AIF) optimises that EFE under a fixed iteration budget; the
+    achieved EFE of the planned policy is then computed **exactly** (deterministic
+    occupancy propagation, :func:`efe_exact`) -- given the kernel this is the true
+    EFE the policy attains, with no Monte-Carlo evaluation variance.
 
     Two panels:
       * ``budget``  -- achieved EFE gap vs planning-iteration budget K at a fixed
@@ -538,13 +529,14 @@ def run_pomdp_efe_optimization(n, slip=0.15, ambig=0.3, seeds=(0, 1, 2, 3, 4),
         because soft dynamic programming optimises the epistemic term efficiently
         over long horizons.
 
-    The gap is measured against the best achieved EFE across all methods/seeds at
-    each operating point.
+    ``seeds`` only re-seeds the (exact-enumeration) Da Costa RNG; the exact EFE
+    evaluation makes every method's gap seed-independent, so the reported band
+    collapses to essentially zero -- the point of using exact evaluation.
     """
     S, A = n * n, 4
     start = 0
     q0 = np.eye(S)[start]
-    T = build_stochastic_grid_kernel(n, slip=slip)
+    T = build_stochastic_grid_kernel(n, slip=slip, floor=0.0)  # slip gives full support
     E = build_emission(n, ambig=ambig)
     log_pref = -ambiguity_cost(E)
     eta = 0.05
@@ -560,10 +552,10 @@ def run_pomdp_efe_optimization(n, slip=0.15, ambig=0.3, seeds=(0, 1, 2, 3, 4),
         return _dacosta_policy(T, q0, H, T_dc=3, N_mc=None, rng=rng)  # budget-free
 
     def evaluate(kind, H, K):
-        """Plan once (deterministic), then MC-evaluate its execution per seed."""
-        pi = plan(kind, H, K, np.random.default_rng(0))
-        return np.array([mc_efe_rollout(pi, T, log_pref, start, H, n_roll,
-                                        np.random.default_rng(1000 + s))
+        """Plan once, then compute its achieved EFE exactly (per seed only for the
+        Da Costa RNG; the exact evaluation itself is seed-independent)."""
+        return np.array([efe_exact(plan(kind, H, K, np.random.default_rng(s)),
+                                    T, log_pref, q0, H)
                          for s in seeds])
 
     # --- budget panel: fixed long horizon, sweep planning budget K ---
@@ -594,6 +586,100 @@ def run_pomdp_efe_optimization(n, slip=0.15, ambig=0.3, seeds=(0, 1, 2, 3, 4),
         gap_h = horiz_vals[m]  - gstar_h[:, None]         # (n_H, n_seeds), per-H ref
         out[f"{m}_budget_mean"] = gap_b.mean(1); out[f"{m}_budget_std"] = gap_b.std(1)
         out[f"{m}_horiz_mean"]  = gap_h.mean(1); out[f"{m}_horiz_std"]  = gap_h.std(1)
+    return out
+
+
+# --------------------------------------------------------------------------- #
+#  Stochastic-POMDP model learning: closed-loop, belief-filtered, seed-banded  #
+# --------------------------------------------------------------------------- #
+def sample_episodes_pomdp(pi, T_true, E, start, H, episodes, rng, hat):
+    r"""Belief-filtered rollout in the POMDP: the agent never sees the state.
+
+    At each step it emits o ~ E(.|s), forms the recognition belief
+    nu(s|o) ~ E(o|s) * pred(s) (one-step prediction from its current model
+    estimate ``hat``), and acts through pi_t marginalised over that belief.
+    Consecutive beliefs give a belief-weighted (soft) transition count
+    N[s,a,s'] += nu_t(s) pi_t(a|s) nu_{t+1}(s'). Transitions *and* observations
+    are genuinely sampled, so seeds give different data -- this is where the
+    Monte-Carlo variance legitimately lives (data collection + model fit).
+    """
+    S, A, _ = T_true.shape
+    N = np.zeros((S, A, S))
+    for _ in range(episodes):
+        s = start
+        pred = np.zeros(S); pred[start] = 1.0
+        o = rng.choice(S, p=E[s])
+        b = E[:, o] * pred; b = b / (b.sum() + EPS)
+        for t in range(H):
+            pa = np.einsum("s,sa->a", b, pi[t]); pa = pa / (pa.sum() + EPS)
+            a = rng.choice(A, p=pa)
+            s = rng.choice(S, p=T_true[s, a])
+            o = rng.choice(S, p=E[s])
+            pred = np.einsum("s,sx->x", b, hat[:, a, :])
+            b_next = E[:, o] * pred; b_next = b_next / (b_next.sum() + EPS)
+            N[:, a, :] += np.outer(b, b_next)
+            b = b_next
+    return N
+
+
+def run_pomdp_model_learning(n, slip=0.15, ambig=0.05, seeds=(0, 1, 2, 3, 4)):
+    r"""Stochastic-POMDP model learning, averaged over seeds (with real bands).
+
+    Same slippery full-support kernel (no floor) and ambiguous emission E(o|s) as
+    the EFE-optimisation experiment. The agent plans on the POMDP EFE, deploys the
+    policy in the true environment, filters a belief nu(s|o) with the known E, and
+    fits p_hat from belief-weighted soft counts. Here samples are essential: they
+    test how each planner *collects data and identifies the kernel*. We report the
+    mean +/- std over seeds of TV(p_hat, p*) vs environment steps, for MD-AIF, RL,
+    EFE gradient descent, and myopic Da Costa (T_dc=3).
+    """
+    S, A = n * n, 4
+    start = 0
+    q0 = np.eye(S)[start]
+    T_true = build_stochastic_grid_kernel(n, slip=slip, floor=0.0)
+    E = build_emission(n, ambig=ambig)
+    log_pref = -ambiguity_cost(E)
+    H, K, eta = 25, 120, 0.05
+    R, alpha, episodes = 20, 1e-3, 5
+    prior_err = (S - 1) / S
+    methods = ["mdaif", "rl", "grad", "dacosta"]
+
+    def run_one(kind, rng):
+        N = np.zeros((S, A, S))
+        hat = fit_transition(N, alpha)
+        mean_err = [prior_err]
+        pi_warm = np.full((H + 1, S, A), 1.0 / A)
+        logits_warm = np.zeros((H + 1, S, A))
+        for step in range(R * K):
+            if kind in ("mdaif", "rl"):
+                pi_warm, _, _ = md_aif(hat, q0, log_pref, H, n_iters=1, eta=eta,
+                                       use_novelty=(kind == "mdaif"),
+                                       pi_init=pi_warm, decay=False)
+                pi_step = pi_warm
+            elif kind == "grad":
+                pi_step, logits_warm, _ = grad_efe(hat, q0, log_pref, H, n_iters=1,
+                                                   eta=eta, return_pi=True,
+                                                   logits_init=logits_warm)
+            else:
+                pi_step = None
+            if (step + 1) % K == 0:
+                if kind == "dacosta":
+                    pi_step = _dacosta_policy(hat, q0, H, T_dc=3, N_mc=None, rng=rng)
+                N += sample_episodes_pomdp(pi_step, T_true, E, start, H,
+                                           episodes, rng, hat)
+                hat = fit_transition(N, alpha)
+                mean_err.append((0.5 * np.abs(hat - T_true).sum(-1)).mean())
+        return np.array(mean_err)
+
+    m_off = {m: i for i, m in enumerate(methods)}
+    rounds = np.arange(0, R + 1) * episodes * H
+    out = dict(rounds=rounds, prior_err=np.array(prior_err),
+               seeds=np.array(list(seeds)), slip=slip, ambig=ambig)
+    for m in methods:
+        curves = np.stack([run_one(m, np.random.default_rng(1000 * s + 37 * m_off[m]))
+                           for s in seeds])                # (n_seeds, R+1)
+        out[f"{m}_mean"] = curves.mean(0)
+        out[f"{m}_std"]  = curves.std(0)
     return out
 
 
@@ -681,28 +767,38 @@ def main():
     _R, _eps, _H = 20, 5, 25
     rounds = np.arange(0, _R + 1) * _eps * _H
 
-    # ---- Row C: stochastic-POMDP EFE optimisation quality, seed-banded ----
+    # ---- Row C: stochastic-POMDP EFE optimisation quality (exact EFE eval) ----
     sc_seeds = (0, 1, 2, 3, 4)
-    sc_params = dict(n=n10, slip=0.15, ambig=0.3, seeds=list(sc_seeds))
-    print(f"Running stochastic-POMDP EFE-optimisation experiment ({len(sc_seeds)} seeds) …")
+    sc_params = dict(n=n10, slip=0.15, ambig=0.05, seeds=list(sc_seeds), eval="exact", floor=0.0)
+    print("Running stochastic-POMDP EFE-optimisation experiment (exact EFE) …")
     _c = cache_load("pomdp_efe", sc_params)
     if _c:
         SC = _c
     else:
-        SC = run_pomdp_efe_optimization(n10, slip=0.15, ambig=0.3, seeds=sc_seeds)
+        SC = run_pomdp_efe_optimization(n10, slip=0.15, ambig=0.05, seeds=sc_seeds)
         cache_save("pomdp_efe", sc_params, SC)
+
+    # ---- Row C (3rd panel): stochastic-POMDP model learning, seed-banded ----
+    ml_pomdp_params = dict(n=n10, slip=0.15, ambig=0.05, seeds=list(sc_seeds), floor=0.0)
+    print("Running stochastic-POMDP model-learning experiment …")
+    _c = cache_load("pomdp_ml", ml_pomdp_params)
+    if _c:
+        MLP = _c
+    else:
+        MLP = run_pomdp_model_learning(n10, slip=0.15, ambig=0.05, seeds=sc_seeds)
+        cache_save("pomdp_ml", ml_pomdp_params, MLP)
 
     # ---------------------------------------------------------------------- #
     #  figure layout via subplot_mosaic                                       #
     # ---------------------------------------------------------------------- #
     # C spans both occupancy rows; snaps labelled A0-A4 (MD-AIF) and
     # B0-B4 (RL); model-learning row uses M + H0-H4; Row C (stochastic POMDP)
-    # uses P (convergence) + Q (horizon scaling).
+    # uses P (EFE vs budget) + Q (EFE vs horizon) + R (POMDP model learning).
     mosaic = [
         ["C",  "A0", "A1", "A2", "A3", "A4"],
         ["C",  "B0", "B1", "B2", "B3", "B4"],
         ["M",  "H0", "H1", "H2", "H3", "H4"],
-        ["P",  "P",  "P",  "Q",  "Q",  "Q"],
+        ["P",  "P",  "Q",  "Q",  "R",  "R"],
         ["L0", "L0", "L0", "L0", "L0", "L0"],
     ]
     fig, axd = plt.subplot_mosaic(
@@ -720,6 +816,7 @@ def main():
     hm_axes     = [axd[f"H{i}"] for i in range(5)]
     ax_sc_conv  = axd["P"]
     ax_sc_horiz = axd["Q"]
+    ax_sc_ml    = axd["R"]
 
     # ---------------------------------------------------------------------- #
     #  Convergence plot                                                       #
@@ -806,45 +903,57 @@ def main():
                  label=r"TV$(\hat{p},\,p^\star)$")
 
     # ---------------------------------------------------------------------- #
-    #  Row C: stochastic-POMDP EFE optimisation quality, mean +/- sd (seeds)  #
+    #  Row C: stochastic POMDP -- EFE optimisation (exact) + model learning   #
     # ---------------------------------------------------------------------- #
-    n_seeds  = int(len(SC["seeds"]))
     c_methods = [("mdaif",   "tab:blue",   "o-",  "MD-AIF"),
                  ("grad",    "tab:orange", "^-.", r"EFE grad.\ descent"),
                  ("dacosta", "tab:purple", "D:",  r"AIF ($T{=}3$, myopic)")]
 
-    # left: achieved EFE gap vs planning-iteration budget K (fixed long horizon).
-    # gaps are clipped at a small floor (a method cannot beat the shared optimum;
-    # small negative values are Monte-Carlo evaluation noise).
+    # P: achieved EFE gap vs planning budget K (fixed long horizon), exact EFE.
+    # Clipped at a small floor only for the log axis (MD-AIF reaches the optimum).
     budgets = SC["budgets"]
-    _floor = 3e-2
+    _floor = 1e-3
     for key, col, style, lab in c_methods:
         mu = np.clip(SC[f"{key}_budget_mean"], _floor, None)
-        sd = SC[f"{key}_budget_std"]
         ax_sc_conv.plot(budgets, mu, style, color=col, lw=2, ms=6, label=lab)
-        ax_sc_conv.fill_between(budgets, np.clip(mu - sd, _floor, None), mu + sd,
-                                color=col, alpha=0.18, lw=0)
     ax_sc_conv.set_xscale("log")
     ax_sc_conv.set_yscale("log")
     ax_sc_conv.set_xlabel(r"planning budget $K$")
-    ax_sc_conv.set_ylabel(r"achieved EFE gap $\Gamma^K-\Gamma^\star$")
+    ax_sc_conv.set_ylabel(r"EFE gap $\Gamma^K-\Gamma^\star$")
     ax_sc_conv.set_title(r"\textbf{C}\quad stochastic POMDP: EFE optimisation "
-                         r"($H{=}" + f"{int(SC['H_budget'])}" + r"$, "
-                         + f"{n_seeds}" + r" seeds)", loc="left", pad=18)
+                         r"($H{=}" + f"{int(SC['H_budget'])}" + r"$)",
+                         loc="left", pad=18)
     ax_sc_conv.spines[["top", "right"]].set_visible(False)
 
-    # right: achieved EFE gap vs horizon (fixed budget)
+    # Q: achieved EFE gap vs horizon (fixed budget), exact EFE.
     horizons = SC["horizons"]
     for key, col, style, lab in c_methods:
-        mu, sd = SC[f"{key}_horiz_mean"], SC[f"{key}_horiz_std"]
-        ax_sc_horiz.plot(horizons, mu, style, color=col, lw=2, ms=6, label=lab)
-        ax_sc_horiz.fill_between(horizons, np.clip(mu - sd, 0, None), mu + sd,
-                                 color=col, alpha=0.18, lw=0)
+        ax_sc_horiz.plot(horizons, SC[f"{key}_horiz_mean"], style,
+                         color=col, lw=2, ms=6, label=lab)
     ax_sc_horiz.set_xlabel(r"planning horizon $H$")
-    ax_sc_horiz.set_ylabel(r"final EFE gap $\Gamma^K-\Gamma^\star$")
+    ax_sc_horiz.set_ylabel(r"EFE gap $\Gamma^K-\Gamma^\star$")
     ax_sc_horiz.set_title(r"gap grows with horizon ($K{=}"
                           + f"{int(SC['K_fixed'])}" + r"$)", loc="left", pad=18)
     ax_sc_horiz.spines[["top", "right"]].set_visible(False)
+
+    # R: closed-loop POMDP model learning, mean +/- sd over seeds (real bands).
+    n_seeds = int(len(MLP["seeds"]))
+    rounds_ml = MLP["rounds"]
+    ml_methods = [("mdaif", "tab:blue",   "o-",  "MD-AIF"),
+                  ("rl",    "tab:red",    "s--", r"RL"),
+                  ("grad",  "tab:orange", "^-.", r"EFE grad.\ descent"),
+                  ("dacosta", "tab:purple", "D:", r"AIF ($T{=}3$)")]
+    for key, col, style, lab in ml_methods:
+        mu, sd = MLP[f"{key}_mean"], MLP[f"{key}_std"]
+        ax_sc_ml.plot(rounds_ml, mu, style, color=col, lw=2, ms=5, label=lab)
+        ax_sc_ml.fill_between(rounds_ml, np.clip(mu - sd, 1e-4, None), mu + sd,
+                              color=col, alpha=0.18, lw=0)
+    ax_sc_ml.set_yscale("log")
+    ax_sc_ml.set_xlabel(r"environment steps")
+    ax_sc_ml.set_ylabel(r"$\overline{\mathrm{TV}}(\hat{p},p^\star)$")
+    ax_sc_ml.set_title(r"POMDP model learning (" + f"{n_seeds}" + r" seeds)",
+                       loc="left", pad=18)
+    ax_sc_ml.spines[["top", "right"]].set_visible(False)
 
     # Single legend row spanning full width (includes the O(1/k) rate from A)
     handles, labels = ax_mean.get_legend_handles_labels()
