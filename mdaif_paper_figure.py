@@ -812,9 +812,9 @@ def main():
     ]
     fig, axd = plt.subplot_mosaic(
         mosaic,
-        figsize=(18, 9.2),
+        figsize=(20, 9.5),
         layout="constrained",
-        width_ratios=[3, 1, 1, 1, 1, 1],
+        width_ratios=[2.2, 1, 1, 1, 1, 1],
         height_ratios=[1, 1, 1, 1, 0.25],
     )
 
@@ -857,7 +857,7 @@ def main():
 
     for ax, q_snap, t in zip(ax_snaps, q_snaps, t_steps):
         im = plot_state_function(q_snap, Adj, ax=ax, cmap="Blues")
-        im.set_clim(0, _vmax_snap)
+        im.set_clim(0, _vmax_snap); ax.set_aspect("auto")   # fill the cell
         mark(ax, n, goal,  "*", "gold")
         mark(ax, n, start, "o", "white")
         ax.set_title(r"MD-AIF,\ $t=" + f"{t}$")
@@ -865,7 +865,7 @@ def main():
     last_im_occ = None
     for ax, q_snap, t in zip(ax_snaps_rl, q_snaps_rl, t_steps):
         last_im_occ = plot_state_function(q_snap, Adj, ax=ax, cmap="Blues")
-        last_im_occ.set_clim(0, _vmax_snap)
+        last_im_occ.set_clim(0, _vmax_snap); ax.set_aspect("auto")
         mark(ax, n, goal,  "*", "gold")
         mark(ax, n, start, "o", "white")
         ax.set_title(r"RL,\ $t=" + f"{t}$")
@@ -903,7 +903,7 @@ def main():
     last_im = None
     for ax, data, title in zip(hm_axes, hm_data, hm_titles):
         last_im = plot_state_function(data.reshape(n10, n10), Adj10, ax=ax, cmap="Reds")
-        last_im.set_clim(0, vmax_c)
+        last_im.set_clim(0, vmax_c); ax.set_aspect("auto")   # fill the cell
         mark(ax, n10, goal10,  "*", "gold")
         mark(ax, n10, start10, "o", "white")
         ax.set_title(title)
@@ -912,15 +912,18 @@ def main():
                  label=r"TV$(\hat{p},\,p^\star)$")
 
     # ---------------------------------------------------------------------- #
-    #  Row C: stochastic POMDP -- EFE optimisation (exact) + model learning   #
+    #  Row C: stochastic POMDP -- EFE optimisation + model learning           #
     # ---------------------------------------------------------------------- #
-    c_methods = [("mdaif",   "tab:blue",   "o-",  "MD-AIF"),
-                 ("grad",    "tab:orange", "^-.", r"EFE grad.\ descent"),
-                 ("dacosta", "tab:purple", "D:",  r"AIF ($T{=}3$, myopic)")]
+    # EFE-gap panels compare only MD-AIF and Euclidean gradient descent: both
+    # optimise the *same* EFE (state-conditioned policy family), a fair head-to-
+    # head. Myopic Da Costa uses a different variational-posterior family, so it
+    # minimises a different EFE -- shown only in the model-learning panel, where
+    # all methods are scored on the common downstream metric TV(p_hat,p*).
+    c_methods = [("mdaif", "tab:blue",   "o-",  "MD-AIF"),
+                 ("grad",  "tab:orange", "^-.", r"EFE grad.\ descent")]
 
-    # P: achieved EFE gap vs planning budget K (fixed long horizon), exact EFE;
-    # seeds vary the random policy init, so grad (init-sensitive) carries a band
-    # while MD-AIF converges to the optimum from any init. Floor only for log axis.
+    # P: achieved EFE gap vs planning budget K (fixed long horizon); execution in
+    # the true environment is Monte-Carlo, so seeds give a band. Floor for log axis.
     budgets = SC["budgets"]; _floor = 1e-3
     for key, col, style, lab in c_methods:
         mu = np.clip(SC[f"{key}_budget_mean"], _floor, None)
