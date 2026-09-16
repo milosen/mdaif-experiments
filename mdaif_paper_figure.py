@@ -927,10 +927,10 @@ def main():
     budgets = SC["budgets"]; _floor = 1e-3
     for key, col, style, lab in c_methods:
         mu = np.clip(SC[f"{key}_budget_mean"], _floor, None)
-        sd = SC[f"{key}_budget_std"]
-        ax_sc_conv.plot(budgets, mu, style, color=col, lw=2, ms=6, label=lab)
+        sd = 2.0 * SC[f"{key}_budget_std"]                     # +/- 2 s.d. band
+        ax_sc_conv.plot(budgets, mu, style, color=col, lw=1.6, ms=6, label=lab)
         ax_sc_conv.fill_between(budgets, np.clip(mu - sd, _floor, None), mu + sd,
-                                color=col, alpha=0.18, lw=0)
+                                color=col, alpha=0.30, lw=0)
     ax_sc_conv.set_xscale("log")
     ax_sc_conv.set_yscale("log")
     ax_sc_conv.set_xlabel(r"planning budget $K$")
@@ -943,10 +943,10 @@ def main():
     # Q: achieved EFE gap vs horizon (fixed budget), exact EFE, with seed bands.
     horizons = SC["horizons"]
     for key, col, style, lab in c_methods:
-        mu, sd = SC[f"{key}_horiz_mean"], SC[f"{key}_horiz_std"]
-        ax_sc_horiz.plot(horizons, mu, style, color=col, lw=2, ms=6, label=lab)
+        mu, sd = SC[f"{key}_horiz_mean"], 2.0 * SC[f"{key}_horiz_std"]   # +/- 2 s.d.
+        ax_sc_horiz.plot(horizons, mu, style, color=col, lw=1.6, ms=6, label=lab)
         ax_sc_horiz.fill_between(horizons, np.clip(mu - sd, 0, None), mu + sd,
-                                 color=col, alpha=0.18, lw=0)
+                                 color=col, alpha=0.30, lw=0)
     ax_sc_horiz.set_xlabel(r"planning horizon $H$")
     ax_sc_horiz.set_ylabel(r"EFE gap $\Gamma^K-\Gamma^\star$")
     ax_sc_horiz.set_title(r"gap grows with horizon ($K{=}"
@@ -961,10 +961,10 @@ def main():
                   ("grad",  "tab:orange", "^-.", r"EFE grad.\ descent"),
                   ("dacosta", "tab:purple", "D:", r"AIF ($T{=}3$)")]
     for key, col, style, lab in ml_methods:
-        mu, sd = MLP[f"{key}_mean"], MLP[f"{key}_std"]
-        ax_sc_ml.plot(rounds_ml, mu, style, color=col, lw=2, ms=5, label=lab)
+        mu, sd = MLP[f"{key}_mean"], 2.0 * MLP[f"{key}_std"]   # +/- 2 s.d. band
+        ax_sc_ml.plot(rounds_ml, mu, style, color=col, lw=1.6, ms=5, label=lab)
         ax_sc_ml.fill_between(rounds_ml, np.clip(mu - sd, 1e-4, None), mu + sd,
-                              color=col, alpha=0.18, lw=0)
+                              color=col, alpha=0.30, lw=0)
     ax_sc_ml.set_yscale("log")
     ax_sc_ml.set_xlabel(r"environment steps")
     ax_sc_ml.set_ylabel(r"$\overline{\mathrm{TV}}(\hat{p},p^\star)$")
