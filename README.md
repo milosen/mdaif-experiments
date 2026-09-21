@@ -1,6 +1,7 @@
-# Episodic Active Inference — Experimental Code
+# Active Inference as a Convex Markov Decision Process
 
-Code accompanying the paper **"Episodic Active Inference"**. Generates the
+Code accompanying the paper **"Active Inference as a
+Convex Markov Decision Process"** including an implementation of the MD-AIF algorithm. Generates the
 gridworld figure (`out/paper_figure.pdf`).
 
 ## Contents
@@ -50,6 +51,10 @@ plans on the current estimate, deploys the policy, and refits p̂ by
 Dirichlet-MAP from belief-weighted counts — the agent never observes the state.
 Left: mean TV error vs. environment steps over 5 seeds, with 95% confidence
 bands. Right: per-state error at the end of training, averaged over seeds.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
 
 ## Citation
 

@@ -3,6 +3,8 @@ name = "aif-mpo"
 version = "0.1.0"
 description = "Gridworld experiments for \"Episodic Active Inference\""
 readme = "README.md"
+license = { file = "LICENSE" }
+authors = [{ name = "Nikola Milosevic" }]
 requires-python = ">=3.9"
 dependencies = [
     "matplotlib>=3.9.4",
