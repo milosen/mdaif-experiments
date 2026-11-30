@@ -12,10 +12,14 @@ soft Riccati pass. A conic solver on the joint second moments gives the optimum 
 |---|---|
 | `runs.py` | Mirror descent, the moment-based ground truth (cvxpy/Clarabel), the three studies (rate arms, horizon sweep, Euclidean gradient-descent baseline). Writes `results.json`. |
 | `analyze.py` | Fits the linear rates, writes `summary.json` and the figure `lqr_gaussian.pdf`. |
+| `stage.py` | Second system: aligning a specimen in the Flamingo light-sheet microscope over one full turn of the tube (state: rotation axis and specimen offset, field-of-view preference), with the scales of the flamingo-rl simulator. Writes `stage_results.json`. |
+| `stage_analyze.py` | Rates, the in-view probability, `stage_summary.json` and the figure `lqr_stage.pdf`. |
 
 Runs are deterministic and take a few minutes on a laptop:
 
 ```bash
 uv run --no-project --with numpy --with cvxpy --with clarabel --with autograd python runs.py
 uv run --no-project --with numpy --with cvxpy --with clarabel --with autograd --with matplotlib python analyze.py
+uv run --no-project --with numpy --with cvxpy --with clarabel python stage.py
+uv run --no-project --with numpy --with cvxpy --with clarabel --with matplotlib python stage_analyze.py
 ```
