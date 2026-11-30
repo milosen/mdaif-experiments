@@ -13,6 +13,9 @@ gridworld figure (`out/paper_figure.pdf`).
 
 Self-contained — the only dependencies are numpy and matplotlib.
 
+The directory `gaussian_free_energy/` holds the continuous-state experiment of the thesis
+(mirror descent on a Gaussian free energy); see its README.
+
 ## Setup
 
 ```bash
