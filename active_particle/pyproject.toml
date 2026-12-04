@@ -1,0 +1,28 @@
+[project]
+name = "active-particle-rl"
+version = "0.1.0"
+description = "Active Brownian particle flow-field navigation as a Gymnasium env, with a PPO agent."
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "gymnasium>=0.29",
+    "imageio>=2.37.4",
+    "imageio-ffmpeg>=0.6.0",
+    "matplotlib>=3.11.1",
+    "numpy>=2.5.2",
+    "pandas>=3.0.5",
+    "rich>=15.0.0",
+    "sb3-contrib>=2.9.0",
+    "scipy>=1.18.1",
+    "stable-baselines3>=2.3",
+    "tensorboard>=2.21.0",
+    "torch>=2.14.0",
+    "tqdm>=4.70.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["active_particle_rl"]

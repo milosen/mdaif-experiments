@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+outputs/
+*.egg-info/
+.pytest_cache/
+# Diptabrata Paul's original code and measured flow data (~390 MB), kept out of the thesis repo
+RL-Flowfield/
+RL-Flowfield-*.zip

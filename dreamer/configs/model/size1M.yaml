@@ -1,0 +1,14 @@
+# ~0.9M parameters, for low-dimensional tasks (Masked Pendulum): narrower RSSM and heads than size12M.
+defaults:
+  - _base_
+
+deter: 256
+hidden: 128
+discrete: 16
+depth: 16
+units: 128
+act: 'SiLU'
+norm: True
+
+rssm:
+  stoch: 16

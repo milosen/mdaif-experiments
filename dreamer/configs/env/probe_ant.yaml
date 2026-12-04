@@ -1,0 +1,22 @@
+# Masked Ant of PROBE (envs/probe_ant.py), Escape task by default.
+task: 'probe_ant'
+steps: 1e6
+env_num: 16
+eval_episode_num: 0  # no task to evaluate when reward-free; the reward runs set 10
+action_repeat: 1
+train_ratio: 512
+time_limit: 1000
+reward: 'none'  # none / sparse (envs/probe_ant.py)
+ant_task: 'escape'  # escape / jump
+masked: True    # False: observe the full state
+
+seed: ${seed}
+device: ${device}
+
+size: [64, 64]
+encoder:
+  mlp_keys: '^obs$'
+  cnn_keys: '$^'
+decoder:
+  mlp_keys: '^obs$'  # not '.*': the decoder does not drop log_ keys and would reconstruct the true state
+  cnn_keys: '$^'

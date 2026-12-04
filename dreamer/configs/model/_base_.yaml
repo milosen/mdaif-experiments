@@ -1,0 +1,291 @@
+act_entropy: 3e-4
+kl_free: 1.0
+imag_horizon: 15
+horizon: 333
+lamb: 0.95
+compile: True
+log_grads: False
+device: ${device}
+rep_loss: "r2dreamer" # r2dreamer/dreamer/infonce/dreamerpro
+
+lr: 4e-5
+agc: 0.3
+pmin: 1e-3
+eps: 1e-20
+beta1: 0.9
+beta2: 0.999
+warmup: 1000
+slow_target_update: 1
+slow_target_fraction: 0.02
+
+# Slow model refit: blocks of `every` updates after `warmup`; the first `updates` of a block train only the world
+# model and the others only the actor-critic. every 0: both at each update
+refit:
+  every: 0
+  updates: 0
+  warmup: 0
+
+# reinforce: the likelihood-ratio gradient of the lambda return; mpo: mpo.py's E- and M-step, see `mpo` below;
+# ppo / mdpo: the likelihood ratio to a lagged target policy, clipped / with a KL penalty, see `ppo` below
+actor_update: 'reinforce'
+
+loss_scales:
+  barlow: 0.05
+  infonce: 1.0
+  recon: 1.0
+  rew: 1.0
+  con: 1.0
+  dyn: 1.0
+  rep: 0.1
+  policy: 1.0
+  mpo_dual: 1.0
+  value: 1.0
+  repval: 0.3
+  knn_pred: 1.0
+  knn_head: 1.0
+  probe: 1.0
+  survival: 1.0
+  swav: 1.0
+  temp: 1.0
+  norm: 1.0
+
+r2dreamer:
+  lambd: 5e-4
+
+# MPO actor update, with mpo.py's defaults. Q comes from one step of the world model and the value head.
+mpo:
+  samples: 20            # actions sampled from the target policy per state
+  states: 1024           # imagined states of the batch that the E- and M-step use
+  eps_eta: 0.1           # KL bound of the E-step
+  eps_mean: 0.01         # M-step KL bound on the mean, per action dimension
+  eps_std: 1e-6          # M-step KL bound on the standard deviation, per action dimension
+  target_update: 100     # updates between hard copies of the policy to the target policy
+  # weight of the online policy's entropy in the M-step loss (0: none). REINFORCE's act_entropy (3e-4) multiplies
+  # unnormalized advantages; the M-step's own gradient on the std is O(0.1-1), so this needs a larger weight
+  act_entropy: 0.0
+  dual_lr: 1e-2
+  init_log_eta: 10.0
+  init_log_alpha: 10.0
+
+# PPO / on-policy MDPO actor update on the target policy's imagined rollouts (dreamer._ppo_loss)
+ppo:
+  clip: 0.2              # ppo: the ratio's clipping range
+  # mdpo: weight of KL(pi || pi_k), the mirror step's 1/t. The advantages are divided by max(1, return range)
+  # only, so with small rewards they are O(0.01), and this weight is on their scale
+  kl: 0.01
+  target_update: 100     # updates between hard copies of the policy to the target policy (a mirror step)
+
+# Survival critic Z(s) (intrinsic.SurvivalCritic) of intrinsic.reward occupancy: L_k = 1 + Z(s_0)
+survival:
+  layers: 2
+  units: ${model.units}
+  act: ${model.act}
+  norm: ${model.norm}
+  device: ${device}
+  symlog_inputs: False
+  name: 'survival'
+
+# Intrinsic kNN state-entropy reward (intrinsic.py). With type knn the reward is
+# task_scale * task reward + scale * kNN reward, in imagination and (replay_value) in the replay value branch.
+intrinsic:
+  type: 'none'           # none / knn
+  scale: 1.0
+  task_scale: 0.0        # 0: reward-free pretraining; > 0: the kNN reward regularizes the task
+  # subtract the batch mean of the kNN reward: a positive per-step bonus would make an episode that ends on
+  # success forfeit the rest of its bonus
+  center: False
+  # imag: the kNN reward of the imagined states; head: a head on the (detached) latent, trained to predict the
+  # kNN reward of the replay posteriors among themselves, so the bonus is computed on real states
+  source: 'imag'         # imag / head
+  # proxy: r = log(c + distance to the k-th neighbor). occupancy: the mirror step on the resetting chain, whose
+  # stationary distribution nu_k is pi_k's normalized discounted occupancy: the per-step reward is
+  # (task_scale (r - rho_k) + scale (-log nu_k(s) - H(nu_k))) / L_k, with the Kozachenko-Leonenko estimates among the
+  # keys, rho_k = E_nu_k[r] and L_k from the survival critic (results/compare/dreamer/resetting_chain_reward.tex).
+  # Needs reference target and key_discount, no center / standardize
+  reward: 'proxy'        # proxy / occupancy
+  # occupancy: multiply the actor's advantages by L_k (1/L_k only sets the mirror step's size)
+  actor_length: True
+  # occupancy: the dimension d of the Kozachenko-Leonenko estimates. ambient: the coordinates' D; intrinsic: the keys'
+  # manifold dimension (intrinsic.knn_intrinsic_dim), estimated at each mirror step, so H is the entropy on the
+  # manifold the occupancy lives on and the bonus is not inflated by D / d
+  dim: 'ambient'
+  k: 5
+  c: 1.0                 # proxy: r = log(c + distance to the k-th neighbor)
+  max_ref: 4096          # neighbors are searched among at most this many random reference points
+  standardize: True      # scale each dimension by the reference set's mean / std
+  space: 'feat'          # feat / deter / stoch / proj_random / proj_learned
+  proj_dim: 32
+  # neighbors of the imagined states: the imagined batch itself (on-policy entropy), the replay posteriors
+  # of the batch (novelty w.r.t. past data), or a sample of the target policy's occupancy in the model, redrawn at
+  # each target update (actor_update mpo / ppo / mdpo)
+  reference: 'imag'      # imag / replay / target
+  key_rollouts: 256      # reference target: imagined rollouts from the model's initial state
+  key_horizon: 200
+  key_discount: False    # sample the keys' time steps with weight disc^t (the discounted occupancy)
+  # where the key rollouts start: prior, the model's state after a reset (rssm.initial and one prior step); replay,
+  # the posteriors of replayed start states, i.e. s_0 ~ mu encoded like the states the reward is evaluated on
+  key_start: 'prior'     # prior / replay
+  # replay value branch (repval): off, or kNN rewards of the replay posteriors among themselves (as in APT)
+  replay_value: 'off'    # off / knn
+  # proj_learned: predictor of the next observation from (projection, action)
+  pred:
+    layers: 2
+    units: ${model.units}
+    act: ${model.act}
+    norm: ${model.norm}
+    device: ${device}
+    symlog_inputs: False
+    name: 'knn_pred'
+  # source head: predictor of the kNN reward from feat
+  head:
+    layers: 2
+    units: ${model.units}
+    act: ${model.act}
+    norm: ${model.norm}
+    device: ${device}
+    symlog_inputs: False
+    name: 'knn_head'
+
+dreamer_pro:
+  warm_up: 1
+  num_prototypes: 2500
+  proto_dim: 32
+  temperature: 0.1
+  sinkhorn_eps: 0.05
+  sinkhorn_iters: 3
+  ema_update_every: 1
+  ema_update_fraction: 0.05
+  freeze_prototypes_iters: 10000
+  aug:
+    max_delta: 3.0
+    same_across_time: True
+    bilinear: True
+
+rssm:
+  stoch: 32
+  deter: ${model.deter}
+  hidden: ${model.hidden}
+  discrete: ${model.discrete}
+  img_layers: 2
+  obs_layers: 1
+  dyn_layers: 1
+  blocks: 8
+  act: ${model.act}
+  norm: ${model.norm}
+  unimix_ratio: 0.01
+  initial: 'learned'
+  device: ${device}
+
+encoder:
+  mlp_keys: ${env.encoder.mlp_keys}
+  cnn_keys: ${env.encoder.cnn_keys}
+  mlp:
+    shape: null
+    layers: 3
+    units: ${model.units}
+    act: ${model.act}
+    norm: ${model.norm}
+    device: ${device}
+    outscale: null
+    symlog_inputs: True
+    name: 'mlp_encoder'
+  cnn:
+    act: ${model.act}
+    norm: ${model.norm}
+    kernel_size: 5
+    minres: 4
+    depth: ${model.depth}
+    mults: [2, 3, 4, 4]
+
+decoder:
+  mlp_keys: ${env.decoder.mlp_keys}
+  cnn_keys: ${env.decoder.cnn_keys}
+  mlp_dist:
+    name: 'symlog_mse'
+  cnn_dist:
+    name: 'mse'
+  mlp:
+    shape: null
+    layers: 3
+    units: ${model.units}
+    act: ${model.act}
+    norm: ${model.norm}
+    dist:
+      name: 'identity'
+    device: ${device}
+    outscale: 1.0
+    symlog_inputs: False
+    name: 'mlp_decoder'
+  cnn:
+    depth: ${model.depth}
+    units: ${model.units}
+    bspace: 8
+    mults: [2, 3, 4, 4]
+    act: ${model.act}
+    norm: ${model.norm}
+    kernel_size: 5
+    minres: 4
+    outscale: 1.0
+
+reward:
+  shape: [255,]
+  layers: 1
+  units: ${model.units}
+  act: ${model.act}
+  norm: ${model.norm}
+  dist:
+    name: 'symexp_twohot'
+    bin_num: 255
+  outscale: 0.0
+  device: ${device}
+  symlog_inputs: False
+  name: 'reward'
+
+cont:
+  shape: [1,]
+  layers: 1
+  units: ${model.units}
+  act: ${model.act}
+  norm: ${model.norm}
+  dist:
+    name: 'binary'
+  outscale: 1.0
+  device: ${device}
+  symlog_inputs: False
+  name: 'cont'
+
+actor:
+  shape: null
+  layers: 3
+  units: ${model.units}
+  act: ${model.act}
+  norm: ${model.norm}
+  device: ${device}
+  dist:
+    cont:
+      name: 'bounded_normal'
+      min_std: 0.1
+      max_std: 1.0
+    disc:
+      name: 'onehot'
+      unimix_ratio: 0.01
+    multi_disc:
+      name: 'multi_onehot'
+      unimix_ratio: 0.01
+  outscale: 0.01
+  symlog_inputs: False
+  name: 'actor'
+
+critic:
+  shape: [255,]
+  layers: 3
+  units: ${model.units}
+  act: ${model.act}
+  norm: ${model.norm}
+  device: ${device}
+  dist:
+    name: 'symexp_twohot'
+    bin_num: 255
+  outscale: 0.0
+  symlog_inputs: False
+  name: 'value'

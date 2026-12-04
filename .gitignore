@@ -156,7 +156,7 @@ activemq-data/
 .env
 .envrc
 .venv
-env/
+/env/
 venv/
 ENV/
 env.bak/
@@ -221,3 +221,8 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+# Generated outputs of the thesis scripts
+toy_2s2a/figures/
+probe/probe_pendulum.pdf
+cluster/slurm_logs/
+results/

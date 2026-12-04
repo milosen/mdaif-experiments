@@ -1,0 +1,24 @@
+# Masked Pendulum of PROBE (envs/probe.py), reward-free pretraining.
+task: 'probe_pendulum'
+steps: 3e5
+env_num: 16
+eval_episode_num: 0  # no task to evaluate when reward-free; the reward sanity runs set 10
+action_repeat: 1
+train_ratio: 512
+time_limit: 200
+reward: 'none'  # none / dense / sparse (envs/probe.py); pretraining is reward-free
+masked: True    # False: observe the full state (cos θ, sin θ, θdot)
+# lower torque takes more swings to reach the top: a harder sparse task
+max_torque: 0.75
+task_threshold: 0.85  # Balance: cos θ above this
+
+seed: ${seed}
+device: ${device}
+
+size: [64, 64]
+encoder:
+  mlp_keys: '^obs$'
+  cnn_keys: '$^'
+decoder:
+  mlp_keys: '^obs$'  # not '.*': the decoder does not drop log_ keys and would reconstruct the true state
+  cnn_keys: '$^'

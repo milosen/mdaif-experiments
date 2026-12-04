@@ -1,0 +1,49 @@
+# Apptainer image for the vendored r2dreamer (dreamer/) on MPCDF Raven GPU nodes.
+#
+# Build ON A RAVEN LOGIN NODE (needs internet), from the synced repo root:
+#   DEF=cluster/dreamer.def bash cluster/build.sh ~/containers/dreamer.sif
+#
+# Separate from mdpo.sif: r2dreamer pins torch 2.8.0, gymnasium 1.2.0 and numpy 1.26.0, which clash with
+# uv.lock, and torch.compile on GPU needs triton, which container.def leaves out. Dependencies come from
+# dreamer/requirements-linux.lock (uv pip compile of dreamer/pyproject.toml's base dependencies, no
+# extras); rebuild when it changes. As with mdpo.sif, the code is not baked in: jobs bind the synced repo.
+# Run with `apptainer exec --nv`; torch's PyPI build bundles CUDA 12.8 (Raven's A100 driver: 580).
+
+Bootstrap: docker
+From: ubuntu:24.04
+
+%labels
+    Author Nikola Milosevic
+    Description "r2dreamer latent state-entropy experiments (MPCDF Raven GPU)"
+
+%files
+    dreamer/requirements-linux.lock /opt/dreamer/requirements-linux.lock
+
+%post
+    set -e
+    # build-essential: torch.compile's inductor and triton compile small C launchers at run time.
+    # libgl1 / libegl1: MuJoCo rendering for later DMC / PROBE MuJoCo tasks (EGL with --nv).
+    apt-get update -q
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        libgl1 libegl1 ca-certificates curl build-essential
+    rm -rf /var/lib/apt/lists/*
+
+    curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh
+    # Same uv settings as container.def (under /opt, cache inside the image, one install at a time).
+    export UV_PYTHON_INSTALL_DIR=/opt/uv-python UV_LINK_MODE=copy UV_CACHE_DIR=/opt/uv-cache \
+        UV_CONCURRENT_INSTALLS=1
+    uv python install 3.11
+    uv venv --python 3.11 /opt/venv
+    uv pip install --python /opt/venv/bin/python --compile-bytecode -r /opt/dreamer/requirements-linux.lock
+    rm -rf /opt/uv-cache
+    chmod -R a+rX /opt/uv-python /opt/venv
+
+%environment
+    export PATH=/opt/venv/bin:$PATH
+    export MUJOCO_GL=egl
+    export PYTHONDONTWRITEBYTECODE=1
+    export PYTHONUNBUFFERED=1
+
+%test
+    python -c "import torch, triton; print('torch', torch.__version__, 'triton', triton.__version__, 'cuda build', torch.version.cuda)"
+    python -c "import gymnasium, hydra, tensordict, torchrl; print('deps ok')"
