@@ -115,7 +115,7 @@ class Planner:
         return self.myopic_lookahead > 0
 
 
-MD_AIF = Planner("mdaif", "MD-AIF", "tab:blue", "o-")
+MD_AIF = Planner("mdaif", "Finite VMD", "tab:blue", "o-")
 REWARD_ONLY_RL = Planner("rl", r"RL", "tab:red", "s--")
 EFE_GRADIENT_DESCENT = Planner("grad", r"EFE grad.\ descent", "tab:orange", "^-.")
 MYOPIC_AIF_EXACT = Planner("aif3", r"AIF ($T{=}3$)", "tab:purple", "D:",
@@ -620,7 +620,7 @@ def draw_convergence(axis, result, config):
     axis.set_xscale("log")
     axis.set_yscale("log")
     axis.set_xlabel(r"iteration $k$")
-    axis.set_ylabel(r"$\Gamma(q^k) - \Gamma^\star$")
+    axis.set_ylabel(r"$\Gamma(\omega^k) - \Gamma^\star$")
     axis.set_title(r"\textbf{A}\quad\quad EFE convergence", loc="left", pad=30)
 
 
@@ -640,7 +640,7 @@ def draw_occupancy_snapshots(figure, axes_by_planner, result, config):
             axis.set_title(planner.label + r",\ $t=" + f"{time}$")
 
     every_axis = [axis for axes in axes_by_planner.values() for axis in axes]
-    figure.colorbar(image, ax=every_axis, shrink=0.6, pad=0.02, label=r"$q_t(s)$")
+    figure.colorbar(image, ax=every_axis, shrink=0.6, pad=0.02, label=r"$\mu_t(s)$")
 
 
 def draw_model_error(axis, summaries, config):
