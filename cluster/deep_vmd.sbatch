@@ -82,14 +82,8 @@ case "$STUDY" in
     "vmd_goal_frozen agent=DFlexAntArenaVMD task.env.env_name=ant_arena_goal agent.shac.vmd.w=$W agent.shac.vmd.L=0.0 agent.shac.vmd.kl_target=null"
     "vmd_goal_bindL agent=DFlexAntArenaVMD task.env.env_name=ant_arena_goal agent.shac.vmd.w=$W agent.shac.vmd.L=1.0 agent.shac.vmd.kl_target=null"
   ) ;;
-  # VMD with the mirror term in the actor's return only (SAC/MDPO style, vmd.mirror_in=actor) instead of the reward
-  # the critic learns: the critic's loss blew up with L in humanoid_pilot/vmd_goal. Goal task, 2 seeds on each body
-  mirror_actor) SEEDS="${SEEDS_SWEEP:-1 2}"; VARIANTS=(
-    "humanoid_vmd_goal agent=DFlexHumanoidArenaVMD task.env.env_name=humanoid_arena_goal agent.shac.vmd.w=$W agent.shac.vmd.mirror_in=actor"
-    "ant_vmd_goal agent=DFlexAntArenaVMD task.env.env_name=ant_arena_goal agent.shac.vmd.w=$W agent.shac.vmd.mirror_in=actor"
-  ) ;;
-  # VMD with fixed L = 1 (the default since humanoid_pilot) on Humanoid, before the full humanoid study: 2 seeds on goal
-  # and deceptive. The Ant counterpart is mechanism/vmd_goal_bindL.
+  # VMD as the thesis algorithm (fixed L = 1, the mirror term in place of SAPO's entropy; the defaults since
+  # humanoid_pilot) on Humanoid, before the full humanoid study: 2 seeds on goal and deceptive
   humanoid_fixedL) SEEDS="${SEEDS_SWEEP:-1 2}"; VARIANTS=(
     "vmd_goal agent=DFlexHumanoidArenaVMD task.env.env_name=humanoid_arena_goal agent.shac.vmd.w=$W"
     "vmd_deceptive agent=DFlexHumanoidArenaVMD task.env.env_name=humanoid_arena_deceptive agent.shac.vmd.w=$W"

@@ -23,9 +23,13 @@ mineral's `DFlexAntSAPO`), whose auto-tuned action entropy stays on and counts a
 |---|---|---|---|
 | SAPO | `DFlexAntSAPO` | `r` | (baseline, w = 0) |
 | Direct | `DFlexAntArenaDirect` | `r − w log μ̂ + floor` | μ̂ every iteration: the actor follows ∇J (chain rule) |
-| VMD | `DFlexAntArenaVMD` | `r − w log μ̂_k − L log(π/π_k) + floor` | μ̂_k and π_k every `period` iterations: one mirror step each |
+| VMD | `DFlexAntArenaVMD` | `r − w log μ̂_k + floor`, and `−L log(π/π_k)` in place of SAPO's `α 𝓗(π)` | μ̂_k and π_k every `period` iterations: one mirror step each |
 
-SAPO vs Direct differs only by the state entropy (with its floor), Direct vs VMD only by the mirror step. μ̂ is a
+SAPO vs Direct differs only by the state entropy (with its floor), Direct vs VMD only by the mirror step. In VMD
+(`vmd.mirror_in: entropy`, the default) the mirror term is not part of the reward: after `mirror_warmup` it takes
+the slot of SAPO's α·entropy, in the actor's return and in the critic's TD(λ) targets, as the thesis algorithm puts
+L log(π/π_ref) in place of SAC's α log π. Before the warm-up VMD runs SAPO's entropy. `mirror_in: reward` adds it to
+the reward instead and keeps SAPO's entropy (the Ant `main` and `mechanism` runs of 2026-12-10). μ̂ is a
 Gaussian KDE of keys from an episode-step buffer (below), differentiable in the query, so SAPO backpropagates
 the state term through the simulator. At a renewal π = π_k and the Direct and VMD rewards coincide
 (`tests/test_vmd_reward.py`). An optional target prior μ̃ (`vmd.target`) turns the state term into

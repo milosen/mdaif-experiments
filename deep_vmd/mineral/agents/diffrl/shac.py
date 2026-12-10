@@ -615,6 +615,10 @@ class SHAC(Agent):
             # normalize the current obs
             obs = {k: obs_rms[k].normalize(v) for k, v in obs.items()}
 
+        if self.vmd_mode is not None:
+            # deep_vmd: in this rollout, does the mirror term take the place of SAPO's alpha * entropy?
+            self.vmd_mirror_replaces_entropy = self._vmd_mirror_active() and self.vmd_mirror_in == 'entropy'
+
         # collect trajectories and compute actor loss
         returns = torch.zeros(self.num_envs, dtype=torch.float32, device=self.device)
         logprobs = torch.zeros(self.num_envs, dtype=torch.float32, device=self.device)
@@ -724,13 +728,10 @@ class SHAC(Agent):
             next_vs = avg_next_values if self.actor_loss_avgcritics else next_values
 
             # compute actor loss
-            if self.vmd_mode is not None:
-                # deep_vmd, mirror_in == 'actor': the mirror term in the actor's return only; self.rew_buf (the
-                # critic's targets) gets rew below without it. vmd_mirror is 0 otherwise.
-                rew_actor = rew + vmd_mirror
-            else:
-                rew_actor = rew
-            if self.entropy_in_return:
+            if self.vmd_mirror_replaces_entropy:
+                # deep_vmd: -L * log(pi / pi_k) in the place of alpha * entropy, next to the reward (not in it)
+                rew_acc[i + 1, :] = rew_acc[i, :] + gamma * (rew + vmd_mirror)
+            elif self.entropy_in_return:
                 # operations to entropy should be out of place since cloning them further below
                 entropy = distr_ent if self.use_distr_ent else -1.0 * logprob
                 entropy = entropy.clone()
@@ -738,9 +739,9 @@ class SHAC(Agent):
                     entropy = (entropy + abs(self.target_entropy)) * 0.5
                 if self.scale_by_target_entropy:
                     entropy = entropy * (1.0 / abs(self.target_entropy))
-                rew_acc[i + 1, :] = rew_acc[i, :] + gamma * (rew_actor + alpha * entropy)
+                rew_acc[i + 1, :] = rew_acc[i, :] + gamma * (rew + alpha * entropy)
             else:
-                rew_acc[i + 1, :] = rew_acc[i, :] + gamma * rew_actor
+                rew_acc[i + 1, :] = rew_acc[i, :] + gamma * rew
             if i < self.horizon_len - 1:
                 rets = rew_acc[i + 1, done_env_ids] + self.gamma * gamma[done_env_ids] * next_vs[i + 1, done_env_ids]
                 returns[done_env_ids] += rets
@@ -773,6 +774,8 @@ class SHAC(Agent):
                 if self.with_logprobs:
                     self.logprobs[i, ...] = logprob.clone()
                     self.distr_ent[i, ...] = distr_ent.clone()
+                if self.vmd_mirror_replaces_entropy:
+                    self.vmd_mirror_buf[i] = vmd_mirror.detach()
 
             # collect episode metrics
             with torch.no_grad():
@@ -875,6 +878,9 @@ class SHAC(Agent):
             entropy = entropy * (1.0 / abs(self.target_entropy))
 
         alpha = self.get_alpha(scalar=True) if self.with_autoent else self.entropy_coef
+        if getattr(self, 'vmd_mirror_replaces_entropy', False):
+            # deep_vmd: the soft term of the targets is the mirror term -L * log(pi / pi_k), as in the actor's return
+            entropy, alpha = self.vmd_mirror_buf, 1.0
 
         if self.critic_method == 'one-step':
             self.target_values = (self.rew_buf + alpha * entropy) + self.gamma * self.next_values
@@ -922,10 +928,16 @@ class SHAC(Agent):
         self.vmd_period = int(c.get('period', 1))
         self.vmd_kl_target = c.get('kl_target', None)
         self.vmd_mirror_warmup = int(c.get('mirror_warmup', 0))
-        # where the mirror term -L * log(pi / pi_k) goes: 'reward' (the induced reward, learnt by the critic too) or
-        # 'actor' (the actor's return only, as in SAC and MDPO; the critic learns the value of the induced reward at nu_k)
-        self.vmd_mirror_in = c.get('mirror_in', 'reward')
-        assert self.vmd_mirror_in in ('reward', 'actor'), self.vmd_mirror_in
+        # where the mirror term -L * log(pi / pi_k) goes once the mirror is active:
+        #   'entropy': in place of SAPO's alpha * entropy, next to the reward (actor's return, and the critic's targets
+        #              if entropy_in_targets), as the thesis algorithm puts it in place of SAC's alpha * log pi
+        #   'reward':  added to the induced reward, with SAPO's alpha * entropy still on
+        self.vmd_mirror_in = c.get('mirror_in', 'entropy')
+        assert self.vmd_mirror_in in ('entropy', 'reward'), self.vmd_mirror_in
+        if self.vmd_mode == 'vmd' and self.vmd_mirror_in == 'entropy':
+            assert self.entropy_in_return, "mirror_in='entropy' replaces SAPO's entropy in the return (entropy_in_return)"
+        self.vmd_mirror_buf = torch.zeros((self.horizon_len, self.num_envs), dtype=torch.float32, device=self.device)
+        self.vmd_mirror_replaces_entropy = False  # set per rollout: the mirror is active and mirror_in == 'entropy'
         self.vmd_L_range = tuple(c.get('L_range', (1e-3, 1e3)))
         self.vmd_kl_sum, self.vmd_kl_count, self.vmd_last_kl = 0.0, 0, None
         self.vmd_feature_slice = slice(*c.feature_slice)
@@ -1029,8 +1041,8 @@ class SHAC(Agent):
             direct: w * (log mu_target - log mu_hat)(phi(s))           (log mu_target = 0 without a target)
             vmd:    the same with mu_hat = mu_k, minus L * log(pi(a|s) / pi_k(a|s)) if mirror_in == 'reward'
 
-With mirror_in == 'actor' the mirror term is returned separately as the second value (else 0): it then
-enters the actor's return only, as SAC's alpha * log pi does, and not the critic's targets.
+With mirror_in == 'entropy' the mirror term -L * log(pi / pi_k) is returned separately as the second value
+(else 0), and compute_actor_loss puts it where SAPO puts alpha * entropy.
 
         Also writes phi(s) into the key buffer at the env's episode step. Call it before distr is sampled
         again (entropy() does): log_ratio reads the tanh cache.
@@ -1051,7 +1063,7 @@ enters the actor's return only, as SAC's alpha * log pi does, and not the critic
             with torch.no_grad():
                 self.vmd_kl_sum += ratio.sum().item()
                 self.vmd_kl_count += ratio.numel()
-            if self.vmd_mirror_in == 'actor':
+            if self.vmd_mirror_in == 'entropy':
                 return bonus, -self.vmd_L * ratio
             bonus = bonus - self.vmd_L * ratio
         return bonus, 0.0

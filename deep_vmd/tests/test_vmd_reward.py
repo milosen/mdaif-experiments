@@ -46,7 +46,7 @@ def rollout_parts(agent, actor, obs):
 
 
 def rollout_bonus(agent, actor, obs):
-    """What the actor's return gets: the reward part plus the mirror part (0 unless mirror_in == 'actor')."""
+    """What the actor's return gets: the reward part plus the mirror part (0 unless mirror_in == 'entropy')."""
     bonus, mirror = rollout_parts(agent, actor, obs)
     return bonus + mirror
 
@@ -93,10 +93,10 @@ def test_vmd_penalizes_moving_away_from_the_reference():
     assert b_vmd < b_direct
 
 
-def test_mirror_in_actor_moves_the_mirror_term_out_of_the_reward():
+def test_mirror_in_entropy_moves_the_mirror_term_out_of_the_reward():
     obs = {'obs': torch.randn(64, 40)}
     in_reward, actor = make_agent('vmd', n=64)
-    in_actor, _ = make_agent('vmd', n=64, mirror_in='actor')
+    in_actor, _ = make_agent('vmd', n=64, mirror_in='entropy')
     with torch.no_grad():
         for p in actor.mu.parameters():
             p.add_(0.5)
@@ -252,3 +252,19 @@ def test_mirror_term_is_off_during_its_warmup():
     mirror.epoch = 200
     torch.manual_seed(4)
     assert rollout_bonus(mirror, actor, obs).mean() < b_direct.mean() and mirror.vmd_kl_count == 64
+
+
+def test_critic_targets_use_the_mirror_term_in_place_of_the_entropy():
+    T, B = 5, 3
+    a = types.SimpleNamespace(
+        use_distr_ent=True, offset_by_target_entropy=True, scale_by_target_entropy=True, target_entropy=-4.0,
+        with_autoent=False, entropy_coef=0.7, critic_method='one-step', gamma=0.9,
+        rew_buf=torch.randn(T, B), next_values=torch.randn(T, B), distr_ent=torch.randn(T, B), logprobs=torch.randn(T, B),
+        vmd_mirror_buf=torch.randn(T, B), vmd_mirror_replaces_entropy=True,
+    )
+    SHAC.compute_target_values_with_entropy(a)
+    assert torch.allclose(a.target_values, a.rew_buf + a.vmd_mirror_buf + 0.9 * a.next_values)
+    a.vmd_mirror_replaces_entropy = False  # SAPO: alpha * (offset and scaled entropy)
+    SHAC.compute_target_values_with_entropy(a)
+    ent = (a.distr_ent + 4.0) * 0.5 / 4.0
+    assert torch.allclose(a.target_values, a.rew_buf + 0.7 * ent + 0.9 * a.next_values)

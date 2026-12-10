@@ -1,6 +1,6 @@
 # deep_vmd, VMD: as DFlexAntArenaDirect, but one mirror step every `period` iterations. mu_hat = mu_k and the
-# reference pi_k are frozen within a step, and the bonus gains the mirror term -L * log(pi / pi_k). Step size 1 / L.
-# SAPO's action entropy stays on, so each step is the entropy-regularized mirror step.
+# reference pi_k are frozen within a step. After mirror_warmup the mirror term -L * log(pi / pi_k) takes the place of
+# SAPO's alpha * entropy, next to the reward: each step is SAPO's update with the KL to pi_k as its regularizer. Step size 1 / L.
 defaults:
   - DFlexAntArenaDirect
   - _self_
@@ -14,4 +14,5 @@ shac:
     L_range: [0.001, 1000.0]
     mirror_warmup: 200       # no mirror term before this iteration: learning to stand at SAPO's pace
     period: 10
-    mirror_in: reward        # reward | actor: actor puts -L * log(pi / pi_k) into the actor's return only (SAC/MDPO style)
+    mirror_in: entropy       # entropy: -L * log(pi / pi_k) in place of SAPO's alpha * entropy (actor's return and critic's
+                             # targets), as in the thesis algorithm; reward: added to the reward, SAPO's entropy kept
