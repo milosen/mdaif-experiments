@@ -934,7 +934,9 @@ class SHAC(Agent):
         """Renew what is frozen: direct every iteration, vmd every `period` iterations."""
         if len(self.vmd_keybuf) == 0:
             self._vmd_collect_keys()
-        if self.vmd_mode == 'direct' or self.epoch % self.vmd_period == 0:  # epoch counts from 0
+        # a resumed run without saved VMD state renews at once, starting a mirror step mid-period
+        missing = self.vmd_keys is None or (self.vmd_mode == 'vmd' and self.vmd_ref_actor is None)
+        if missing or self.vmd_mode == 'direct' or self.epoch % self.vmd_period == 0:  # epoch counts from 0
             self.vmd_keys = self.vmd_keybuf.snapshot()
             h = self.vmd_bandwidth
             self.vmd_h = vmd.scott_bandwidth(self.vmd_keys) if h is None else float(h)
@@ -966,6 +968,35 @@ class SHAC(Agent):
             _, _, ref_distr = self.vmd_ref_actor(self.vmd_ref_encoder(ref_obs))
             rew = rew - (self.vmd_L - self.vmd_tau) * vmd.log_ratio(distr, ref_distr, actions)
         return rew
+
+    def _vmd_state_dict(self):
+        """What a resumed run needs to continue the current mirror step exactly: the key buffer, the
+        frozen keys and bandwidth, and the reference pi_k with its normalizer."""
+        ref = self.vmd_ref_actor is not None
+        return {
+            'keybuf': [c.cpu() for c in self.vmd_keybuf.chunks],
+            'keys': self.vmd_keys.cpu() if self.vmd_keys is not None else None,
+            'h': self.vmd_h,
+            'ref_actor': self.vmd_ref_actor.state_dict() if ref else None,
+            'ref_encoder': self.vmd_ref_encoder.state_dict() if ref else None,
+            'ref_rms': self.vmd_ref_rms.state_dict() if ref and self.vmd_ref_rms is not None else None,
+        }
+
+    def _vmd_load_state_dict(self, state):
+        self.vmd_keybuf.chunks = [c.to(self.device) for c in state['keybuf']][-self.vmd_keybuf.window :]
+        self.vmd_keys = state['keys'].to(self.device) if state['keys'] is not None else None
+        self.vmd_h = state['h']
+        if self.vmd_mode == 'vmd' and state['ref_actor'] is not None:
+            # the architecture is that of the live actor; deepcopy it, then load pi_k's weights
+            self.vmd_ref_actor = deepcopy(self.actor)
+            self.vmd_ref_actor.load_state_dict(state['ref_actor'])
+            self.vmd_ref_actor.eval().requires_grad_(False)
+            self.vmd_ref_encoder = deepcopy(self.actor_encoder)
+            self.vmd_ref_encoder.load_state_dict(state['ref_encoder'])
+            self.vmd_ref_encoder.eval().requires_grad_(False)
+            self.vmd_ref_rms = deepcopy(self.obs_rms)
+            if state['ref_rms'] is not None:
+                self.vmd_ref_rms.load_state_dict(state['ref_rms'])
 
     @torch.no_grad()
     def _vmd_metrics(self):
@@ -1048,6 +1079,8 @@ class SHAC(Agent):
             'encoder_target': self.encoder_target.state_dict() if not self.shac_config.no_target_critic else None,
             'critic_target': self.critic_target.state_dict() if not self.shac_config.no_target_critic else None,
         }
+        if self.vmd_mode is not None:
+            ckpt['vmd'] = self._vmd_state_dict()
         torch.save(ckpt, f)
 
     def load(self, f, ckpt_keys=''):
@@ -1055,6 +1088,8 @@ class SHAC(Agent):
         all_ckpt_keys += ('obs_rms', 'actor_encoder', 'encoder', 'actor', 'critic')
         all_ckpt_keys += ('encoder_target', 'critic_target')
         ckpt = torch.load(f, map_location=self.device)
+        if self.vmd_mode is not None and 'vmd' in ckpt and re.match(ckpt_keys, 'vmd'):
+            self._vmd_load_state_dict(ckpt['vmd'])
         for k in all_ckpt_keys:
             if not re.match(ckpt_keys, k):
                 print(f'Warning: ckpt skipped loading `{k}`')

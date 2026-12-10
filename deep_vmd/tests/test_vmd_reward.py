@@ -84,3 +84,42 @@ def test_log_ratio_refuses_a_stale_tanh_cache():
     d.entropy()
     with pytest.raises(RuntimeError):
         vmd.log_ratio(d, ref, a)
+
+
+def resumable(mode, actor, period=10):
+    a, _ = make_agent(mode)
+    a.actor, a.actor_encoder, a.obs_rms = actor, torch.nn.Identity(), None
+    a.device, a.vmd_period, a.vmd_bandwidth = 'cpu', period, None
+    a.vmd_keybuf = vmd.KeyBuffer(window=3, max_keys=100)
+    return a
+
+
+def test_checkpoint_round_trip_restores_the_mirror_step():
+    _, actor = make_agent('vmd')
+    src = resumable('vmd', actor)
+    src.vmd_ref_encoder = torch.nn.Identity()
+    for _ in range(4):
+        src.vmd_keybuf.add(torch.randn(5, 2))
+    with torch.no_grad():
+        for p in actor.parameters():
+            p.add_(0.3)  # the live actor has moved away from pi_k
+    state = SHAC._vmd_state_dict(src)
+
+    dst = resumable('vmd', deepcopy(actor))
+    dst.vmd_keys, dst.vmd_ref_actor = None, None
+    SHAC._vmd_load_state_dict(dst, state)
+    assert torch.equal(dst.vmd_keys, src.vmd_keys) and dst.vmd_h == src.vmd_h
+    assert len(dst.vmd_keybuf.chunks) == 3 and torch.equal(dst.vmd_keybuf.snapshot(), src.vmd_keybuf.snapshot())
+    for p, q in zip(dst.vmd_ref_actor.parameters(), src.vmd_ref_actor.parameters()):
+        assert torch.equal(p, q) and not p.requires_grad
+
+
+@pytest.mark.parametrize('mode', ['direct', 'vmd'])
+def test_resume_without_vmd_state_renews_mid_period(mode):
+    _, actor = make_agent(mode)
+    a = resumable(mode, actor)
+    a.vmd_keybuf.add(torch.randn(50, 2))
+    a.vmd_keys, a.vmd_ref_actor, a.vmd_ref_encoder, a.epoch = None, None, None, 7  # 7 % 10 != 0
+    SHAC._vmd_outer_step(a)
+    assert a.vmd_keys is not None and a.vmd_h > 0
+    assert (a.vmd_ref_actor is not None) == (mode == 'vmd')

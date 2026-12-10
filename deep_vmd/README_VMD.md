@@ -72,6 +72,11 @@ the key buffer against μ̃) and `policy_kl` (E log π + A log 2), `outside_grid
 `feature_radius`. The `train_scores/` and `eval_scores/` of mineral still report the stock Ant reward,
 which the agent no longer optimizes.
 
+Resuming (`ckpt=...`): checkpoints carry the VMD state (key buffer, frozen keys and bandwidth, π_k and its
+normalizer), so a resumed run continues the current mirror step. A checkpoint without it (stock SHAC, or
+saved before this change) renews at the first iteration, which starts a mirror step mid-period. As in
+upstream mineral, the optimizer states are not saved.
+
 ## Known approximations
 
 - **Visitation.** The keys are the features of SHAC's rollout windows, uniform over the steps of the
