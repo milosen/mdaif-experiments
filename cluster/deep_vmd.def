@@ -1,0 +1,54 @@
+# Apptainer image for deep_vmd/ (mineral SHAC/SAPO on DFlex) on MPCDF Raven GPU nodes.
+#
+# Build ON A RAVEN LOGIN NODE (needs internet), from the synced repo root:
+#   DEF=cluster/deep_vmd.def bash cluster/build.sh ~/containers/deep_vmd.sif
+#
+# DFlex compiles its CUDA kernels at the first import (torch.utils.cpp_extension.load_inline), so the image
+# needs nvcc, hence the CUDA *devel* base. Two patches to DFlex's adjoint.py (rewarped/DiffRL @ 1e876f3):
+#  - the kernels are built in $DFLEX_KERNEL_DIR instead of the package directory, which is read-only here;
+#  - the hard-coded -gencode=arch=compute_90 (PTX for H100) becomes sm_80 + compute_80 for Raven's A100s
+#    (torch adds no arch flags of its own once the caller passes -gencode).
+# The code is not baked in: jobs bind the synced repo and set PYTHONPATH=/workspace/deep_vmd.
+
+Bootstrap: docker
+From: nvidia/cuda:12.4.1-devel-ubuntu22.04
+
+%labels
+    Author Nikola Milosevic
+    Description "deep_vmd: SAPO / visitation mirror descent on DFlex (MPCDF Raven GPU)"
+
+%post
+    set -e
+    apt-get update -q
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        ca-certificates curl git build-essential
+    rm -rf /var/lib/apt/lists/*
+
+    curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh
+    export UV_PYTHON_INSTALL_DIR=/opt/uv-python UV_LINK_MODE=copy UV_CACHE_DIR=/opt/uv-cache \
+        UV_CONCURRENT_INSTALLS=1
+    uv python install 3.10
+    uv venv --python 3.10 /opt/venv
+    PIP="uv pip install --python /opt/venv/bin/python"
+    $PIP torch==2.5.1 --index-url https://download.pytorch.org/whl/cu124
+    $PIP "numpy<2" ninja urchin usd-core gym==0.23.1 \
+        hydra-core hydra_colorlog wandb termcolor tensorboard pandas tabulate scipy pytest \
+        "dflex @ git+https://github.com/rewarped/DiffRL@1e876f3"
+
+    ADJ=$(/opt/venv/bin/python -c "import importlib.util as u; print(u.find_spec('dflex').submodule_search_locations[0])")/adjoint.py
+    sed -i 's|build_path = os.path.dirname(os.path.realpath(__file__)) + "/kernels"|build_path = os.environ.get("DFLEX_KERNEL_DIR", os.path.dirname(os.path.realpath(__file__)) + "/kernels")|' "$ADJ"
+    sed -i 's|cuda12_flag = "-gencode=arch=compute_90,code=compute_90 "|cuda12_flag = "-gencode=arch=compute_80,code=sm_80 -gencode=arch=compute_80,code=compute_80 "|' "$ADJ"
+    grep -q 'DFLEX_KERNEL_DIR' "$ADJ" && grep -q 'compute_80,code=sm_80' "$ADJ"
+
+    rm -rf /opt/uv-cache
+    chmod -R a+rX /opt/uv-python /opt/venv
+
+%environment
+    export PATH=/opt/venv/bin:/usr/local/cuda/bin:$PATH
+    export PYTHONDONTWRITEBYTECODE=1
+    export PYTHONUNBUFFERED=1
+
+%test
+    python -c "import torch, gym, hydra, tensorboard; print('torch', torch.__version__, 'cuda build', torch.version.cuda)"
+    nvcc --version | tail -1
+    python -c "import importlib.util as u; p = u.find_spec('dflex').submodule_search_locations[0]; s = open(p + '/adjoint.py').read(); assert 'DFLEX_KERNEL_DIR' in s and 'code=sm_80' in s; print('dflex patched')"
