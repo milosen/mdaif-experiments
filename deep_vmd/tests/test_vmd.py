@@ -107,3 +107,15 @@ def test_histogram_entropy_of_a_uniform_square():
     h, coverage, outside = vmd.histogram_entropy(x, -2.0, 2.0, 40)
     assert abs(h - math.log(4.0)) < 0.01
     assert coverage == 400 and outside == 0.0
+
+
+def test_arena_bump_is_sparse_far_from_the_goal():
+    spec = importlib.util.spec_from_file_location('dflex_arena', pathlib.Path(__file__).parents[1] / 'mineral/envs/dflex_arena.py')
+    arena = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(arena)  # imports dflex only inside make_arena_ant_cls
+    goal = torch.tensor([4.0, 0.0])
+    x = torch.tensor([[0.0, 0.0], [4.0, 0.0], [3.5, 0.0]], requires_grad=True)
+    b = arena.bump(x, goal, 0.5)
+    assert b[0] < 1e-13 and b[1] == 1.0 and 0.5 < b[2] < 0.7
+    b.sum().backward()
+    assert x.grad[0].abs().max() < 1e-12 and x.grad[2, 0] > 0

@@ -31,13 +31,26 @@ state term through the simulator. At a renewal π = π_k and the Direct and VMD 
 (`tests/test_vmd_reward.py`). An optional target prior μ̃ (`vmd.target`) turns the state term into
 `w (log μ̃ − log μ̂)`, the prior free energy of the thesis; `vmd.task_weight=0` makes the objective reward-free.
 
+## Tasks
+
+All on the DFlex Ant with the torso position observed (`mineral/envs/dflex_arena.py`):
+
+| `task.env.env_name` | Reward | Tests |
+|---|---|---|
+| `ant_arena` | stock Ant reward (forward progress) | cost of the state entropy where no exploration is needed |
+| `ant_arena_goal` | posture + 2·exp(−‖p − g‖²/(2·0.5²)), g at 4 m | exploration: no gradient reaches the start |
+| `ant_arena_deceptive` | the same + 0.5·exp(−‖p − d‖²/(2·1²)), d at 1.5 m opposite | exploration against a local optimum |
+
+Goal parameters are hydra overrides, e.g. `+task.env.goal_angle=30 +task.env.goal_distance=5`. The goal is not
+observed, so evaluating a trained policy with a moved goal (`goal_angle`) tests robustness to a shifted reward.
+
 ## Files
 
 | File | Change |
 |---|---|
 | `mineral/agents/diffrl/vmd.py` | new: target mixture, KDE log-density, key buffer, histogram entropy and KL, `log_ratio` |
 | `mineral/agents/diffrl/shac.py` | hooks `_init_vmd`, `_vmd_outer_step`, `_vmd_bonus`, `_vmd_metrics`, VMD state in checkpoints; the bonus is added to the task reward in `compute_actor_loss`. Without a `vmd` config block SHAC and SAPO run as upstream. |
-| `mineral/envs/dflex_arena.py`, `mineral/envs/dflex.py` | new env `ant_arena`: AntEnv with torso (x, z) and phase t/T appended to the observation |
+| `mineral/envs/dflex_arena.py`, `mineral/envs/dflex.py` | new envs `ant_arena{,_goal,_deceptive}`: AntEnv with torso (x, z) and phase t/T appended to the observation, and the goal rewards |
 | `mineral/cfgs/agent/DFlexAntArena{Direct,VMD}.yaml` | the two variants |
 | `run_ant_arena.sh` | one run |
 | `tests/` | CPU checks, no simulator |
