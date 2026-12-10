@@ -6,6 +6,7 @@
 # From the repo root on a Raven login node (~/workspace/mdpo), after cluster/sync.sh:
 #   sbatch --array=0-0 cluster/deep_vmd.sbatch pilot
 #   sbatch --array=0-3 cluster/deep_vmd.sbatch sapo          # 3 tasks x 5 seeds = 15 runs -> 4 array tasks
+#   sbatch --array=0-0 cluster/deep_vmd.sbatch vmd_pilot     # 4 runs; then wsweep (0-2), main (0-7), ablation (0-4)
 # Arguments: <study> [extra hydra overrides]. SEEDS overrides the seeds (default "1 2 3 4 5").
 # Output: /ptmp/$USER/mdpo/deep_vmd/<study>/<variant>/s<seed>/ with mineral's logdir (tensorboard, ckpt/),
 # stdout.log and DONE or FAILED. Finished runs are skipped on resubmission; unfinished ones are restarted.
@@ -44,6 +45,33 @@ case "$STUDY" in
     "sapo_goal agent=DFlexAntSAPO task.env.env_name=ant_arena_goal"
     "sapo_deceptive agent=DFlexAntSAPO task.env.env_name=ant_arena_deceptive"
   ) ;;
+  # Direct and VMD (both with the dual reward floor), one seed on the goal and deceptive tasks: calibrates the KL
+  # target of VMD (vmd/kl, vmd/L) and checks the floor (vmd/eta_bar, vmd/early_rate) before the sweeps
+  vmd_pilot) SEEDS="${SEEDS_PILOT:-1}"; VARIANTS=(
+    "direct_goal agent=DFlexAntArenaDirect task.env.env_name=ant_arena_goal"
+    "vmd_goal agent=DFlexAntArenaVMD task.env.env_name=ant_arena_goal"
+    "direct_deceptive agent=DFlexAntArenaDirect task.env.env_name=ant_arena_deceptive"
+    "vmd_deceptive agent=DFlexAntArenaVMD task.env.env_name=ant_arena_deceptive"
+  ) ;;
+  # weight of the state entropy, the same values for Direct and VMD, on the goal task, 2 seeds (12 runs)
+  wsweep) SEEDS="${SEEDS_SWEEP:-1 2}"; VARIANTS=()
+    for w in 0.03 0.1 0.3; do for m in direct vmd; do
+      A=$([[ $m == direct ]] && echo DFlexAntArenaDirect || echo DFlexAntArenaVMD)
+      VARIANTS+=("${m}_goal_w${w} agent=$A task.env.env_name=ant_arena_goal agent.shac.vmd.w=$w")
+    done; done ;;
+  # main comparison with SAPO (study sapo): Direct and VMD on the three tasks, 5 seeds (30 runs); set w (and the
+  # floor target) as extra overrides, e.g. sbatch ... main agent.shac.vmd.w=0.1
+  main) VARIANTS=()
+    for t in forward goal deceptive; do
+      E=$([[ $t == forward ]] && echo ant_arena || echo ant_arena_$t)
+      VARIANTS+=("direct_$t agent=DFlexAntArenaDirect task.env.env_name=$E")
+      VARIANTS+=("vmd_$t agent=DFlexAntArenaVMD task.env.env_name=$E")
+    done ;;
+  # VMD ablation on the deceptive task: KL target x period, 3 seeds (18 runs)
+  ablation) SEEDS="${SEEDS_ABL:-1 2 3}"; VARIANTS=()
+    for eps in 0.02 0.05 0.2; do for k in 5 20; do
+      VARIANTS+=("vmd_deceptive_kl${eps}_p${k} agent=DFlexAntArenaVMD task.env.env_name=ant_arena_deceptive agent.shac.vmd.kl_target=$eps agent.shac.vmd.period=$k")
+    done; done ;;
   *) echo "unknown study $STUDY"; exit 1 ;;
 esac
 
