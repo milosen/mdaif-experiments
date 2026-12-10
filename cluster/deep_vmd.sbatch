@@ -54,13 +54,14 @@ if (( FIRST >= ${#RUNS[@]} )); then echo "array task $SLURM_ARRAY_TASK_ID: no ru
 
 ROOT="/ptmp/$USER/mdpo/deep_vmd"
 KDIR="$ROOT/.kernels/${SLURM_ARRAY_JOB_ID}_${SLURM_ARRAY_TASK_ID}"
-mkdir -p "$KDIR" cluster/slurm_logs
+mkdir -p "$KDIR/tmp" cluster/slurm_logs
 module purge
 module load apptainer
 echo "job=${SLURM_ARRAY_JOB_ID}_${SLURM_ARRAY_TASK_ID} node=$(hostname) study=$STUDY runs $FIRST..$(( FIRST + PER_GPU - 1 )) of ${#RUNS[@]}"
 
 APPT=(apptainer exec --nv --containall --bind "${PWD}:/workspace:ro" --bind "$KDIR:/kernels"
-      --env DFLEX_KERNEL_DIR=/kernels,PYTHONPATH=/workspace/deep_vmd,OMP_NUM_THREADS=4)
+      --env DFLEX_KERNEL_DIR=/kernels,TMPDIR=/kernels/tmp,PYTHONPATH=/workspace/deep_vmd,OMP_NUM_THREADS=4)
+# TMPDIR: nvcc writes its intermediate files there; the container's own /tmp (--containall) is too small
 
 # compile the DFlex kernels once, before the runs share them
 "${APPT[@]}" --pwd /kernels "$SIF" python -c "import dflex" > "$KDIR/compile.log" 2>&1 \
