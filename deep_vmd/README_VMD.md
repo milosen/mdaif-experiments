@@ -91,6 +91,13 @@ normalizer), so a resumed run continues the current mirror step. A checkpoint wi
 saved before this change) renews at the first iteration, which starts a mirror step mid-period. As in
 upstream mineral, the optimizer states are not saved.
 
+## Evaluation
+
+`python eval_arena.py <run_dir> ...` reruns the final policy (`ckpt/final.pth`) for one episode per env, with the
+mean action and with sampled actions, and writes `<run_dir>/eval_arena.json`: task return, episode length,
+entropy and coverage of the torso positions, and on goal tasks success and first-hit step for the goal
+rotated by each of `--angles` (default 0 15 30 45 90 degrees), the goal-shift robustness curve.
+
 ## Known approximations
 
 - **Visitation.** The keys are the features of SHAC's rollout windows, uniform over the steps of the
