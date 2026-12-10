@@ -13,7 +13,18 @@ shac:
     task_weight: 1.0         # 0 = reward-free
     target: null             # optional prior {modes, radius, std}: then w * (log mu_target - log mu_hat)
     feature_slice: [-3, -1]  # torso (x, z) in the ant_arena observation
-    key_window: 10           # iterations of features that sample mu_k
-    max_keys: 20000
+    max_keys: 20000          # keys subsampled from the episode-step buffer (64 envs x 1000 steps) at a renewal
     bandwidth: null          # KDE bandwidth; null = Scott's rule at each renewal
     eval_grid: {low: -16.0, high: 16.0, bins: 64}  # histogram entropy and coverage (0.5 m cells)
+    # dual reward floor (Chapter 3): survival bonus eta_bar * s on steps that do not terminate early, eta_bar the
+    # multiplier of P(early termination) <= target. SHAC cuts the bootstrap at early termination, so a
+    # negative state term would otherwise make falling attractive.
+    floor:
+      target: 0.05           # share of finished episodes that end early
+      eta_bar_init: 1.0      # in units of the per-step reward scale s = std(returns) / mean(length)
+      eta_bar_max: 20.0
+      every: 40              # iterations between multiplier updates (a multiple of period for VMD)
+      warmup: 200            # no updates before this iteration: early falls are the policy's, not the bonus's
+      scale_episodes: 300    # s is frozen after this many finished episodes
+      min_episodes: 10       # finished episodes needed for an estimate of s or of the early-termination rate
+      beta: null             # null: a saturated deficit traverses log(eta_bar_max / eta_bar_init) in half the run

@@ -644,13 +644,15 @@ class SHAC(Agent):
             obs, rew, done, extra_info = self.env.step(actions)
             obs = self._convert_obs(obs)
             raw_obs = obs
+            if self.vmd_mode is not None:
+                vmd_floor = self._vmd_after_step(done)  # before self.episode_lengths is incremented
 
             with torch.no_grad():
                 raw_rew = rew.clone()
             # scale the reward
             if self.vmd_mode is not None:
                 # deep_vmd: task reward plus the state-entropy term (and the mirror term); raw_rew stays the task reward
-                rew = self.vmd_task_weight * rew + vmd_bonus
+                rew = self.vmd_task_weight * rew + vmd_bonus + vmd_floor
             rew = self.reward_shaper(rew)
 
             # update episode metrics
@@ -788,8 +790,6 @@ class SHAC(Agent):
                         self.episode_gamma[done_env_id] = 1.0
 
         self.agent_steps += self.horizon_len * self.num_envs
-        if self.vmd_mode is not None:
-            self.vmd_keybuf.add(self.vmd_feat_buf)
         return returns, logprobs, distr_ents
 
     def update_critic(self, dataset):
@@ -894,8 +894,15 @@ class SHAC(Agent):
     #   direct: w * (log mu_target - log mu_hat)(phi(s)), mu_hat renewed every iteration, so the actor
     #           follows the gradient of J (the induced reward of H at the current visitation);
     #   vmd:    the same with mu_hat = mu_k and the reference pi_k frozen for `period` iterations, plus the
-    #           mirror term -L * log(pi / pi_k): one mirror step with step size 1 / L per period.
+    #           mirror term -L * log(pi / pi_k): one mirror step with step size 1 / L per period. With
+    #           kl_target set, L is the multiplier of the trust region E KL(pi || pi_k) <= kl_target per step.
     # At a renewal pi = pi_k and the two coincide.
+    #
+    # Both may add the dual reward floor of Chapter 3 (vmd.floor): -r_floor = eta_bar * s on every step that
+    # does not terminate early, with eta_bar the multiplier of the constraint P(early termination) <= target.
+    # SHAC cuts the bootstrap at early termination, so without it a negative state term would make falling
+    # attractive. The multipliers (eta_bar, L) move on the slow timescale: eta_bar every `every` iterations,
+    # at renewals in vmd mode, and L at renewals.
 
     def _init_vmd(self):
         c = self.vmd_config
@@ -906,37 +913,94 @@ class SHAC(Agent):
         self.vmd_task_weight = float(c.get('task_weight', 1.0))
         self.vmd_L = float(c.get('L', 0.0))
         self.vmd_period = int(c.get('period', 1))
+        self.vmd_kl_target = c.get('kl_target', None)
+        self.vmd_L_range = tuple(c.get('L_range', (1e-3, 1e3)))
+        self.vmd_kl_sum, self.vmd_kl_count, self.vmd_last_kl = 0.0, 0, None
         self.vmd_feature_slice = slice(*c.feature_slice)
         t = c.get('target', None)
         self.vmd_target = None if t is None else vmd.GaussianMixture.ring(t.modes, t.radius, t.std, device=self.device)
         self.vmd_bandwidth = c.get('bandwidth', None)
-        self.vmd_keybuf = vmd.KeyBuffer(c.key_window, c.max_keys)
+        self.vmd_keybuf = vmd.EpisodeKeyBuffer(self.max_episode_length, self.num_envs, 2, c.max_keys, device=self.device)
         self.vmd_keys, self.vmd_h = None, None
         self.vmd_ref_actor, self.vmd_ref_encoder, self.vmd_ref_rms = None, None, None
-        self.vmd_feat_buf = torch.zeros((self.horizon_len, self.num_envs, 2), dtype=torch.float32, device=self.device)
+
+        f = c.get('floor', None)
+        self.vmd_floor = f
+        self.vmd_s, self.vmd_s_frozen, self.vmd_early_rate, self.vmd_floor_ptr = None, False, None, 0
+        if f is not None:
+            if self.vmd_mode == 'vmd':
+                assert f.every % self.vmd_period == 0, 'floor.every must be a multiple of period'
+            self.vmd_log_eta_bar = math.log(f.eta_bar_init)
+            beta = f.get('beta', None)
+            if beta is None:  # a saturated deficit traverses log(eta_bar_max / eta_bar_init) in half the run
+                updates = max(1.0, (self.max_epochs / 2 - f.warmup) / f.every)
+                beta = math.log(f.eta_bar_max / f.eta_bar_init) / updates
+            self.vmd_floor_beta = float(beta)
+
+    def _vmd_floor_value(self):
+        """The per-step survival bonus -r_floor = eta_bar * s; zero before the first estimate of s."""
+        if self.vmd_floor is None or self.vmd_s is None:
+            return 0.0
+        return math.exp(self.vmd_log_eta_bar) * self.vmd_s
 
     @torch.no_grad()
     def _vmd_collect_keys(self):
-        """Fill the key buffer with rollouts of the initial policy, then restart all episodes."""
+        """Fill the key buffer with one episode of the current policy, then restart all episodes."""
+        fs, T = self.vmd_feature_slice, self.max_episode_length
         obs = self._convert_obs(self.env.initialize_trajectory())
-        for _ in range(self.vmd_keybuf.window):
-            feats = []
-            for _ in range(self.horizon_len):
-                feats.append(obs['obs'][:, self.vmd_feature_slice].clone())
-                nobs = {k: self.obs_rms[k].normalize(v) for k, v in obs.items()} if self.obs_rms is not None else obs
-                obs, _, _, _ = self.env.step(self.get_actions(nobs, sample=True))
-                obs = self._convert_obs(obs)
-            self.vmd_keybuf.add(torch.stack(feats))
+        t = torch.zeros(self.num_envs, dtype=torch.long, device=self.device)
+        for _ in range(T):
+            self.vmd_keybuf.write(t, obs['obs'][:, fs])
+            nobs = {k: self.obs_rms[k].normalize(v) for k, v in obs.items()} if self.obs_rms is not None else obs
+            obs, _, done, _ = self.env.step(self.get_actions(nobs, sample=True))
+            obs = self._convert_obs(obs)
+            done = done.bool()
+            self.vmd_keybuf.end_episodes(done, t)
+            t = torch.where(done, torch.zeros_like(t), t + 1)
         self.env.reset()
+        self.episode_rewards.zero_()
+        self.episode_lengths.zero_()
+        self.episode_discounted_rewards.zero_()
+        self.episode_gamma.fill_(1.0)
+
+    @torch.no_grad()
+    def _vmd_floor_update(self):
+        """Reward scale (frozen after scale_episodes finished episodes) and the multiplier step."""
+        f = self.vmd_floor
+        lens, rets = self.episode_lengths_hist, self.episode_rewards_hist
+        m = f.get('min_episodes', 10)
+        if not self.vmd_s_frozen and len(lens) >= max(m, 2):
+            n = min(len(lens), f.scale_episodes)
+            self.vmd_s = vmd.reward_scale(rets[:n], lens[:n])
+            self.vmd_s_frozen = len(lens) >= f.scale_episodes
+        if self.epoch % f.every != 0 or self.epoch == 0:
+            return
+        new = lens[self.vmd_floor_ptr :]
+        if len(new) < m:  # too few finished episodes: keep accumulating
+            return
+        self.vmd_early_rate = sum(l < self.max_episode_length for l in new) / len(new)
+        self.vmd_floor_ptr = len(lens)
+        if self.epoch >= f.warmup:
+            self.vmd_log_eta_bar = vmd.floor_step(
+                self.vmd_log_eta_bar, self.vmd_early_rate, f.target, self.vmd_floor_beta, f.eta_bar_max
+            )
 
     @torch.no_grad()
     def _vmd_outer_step(self):
-        """Renew what is frozen: direct every iteration, vmd every `period` iterations."""
+        """The slow timescale: renew what is frozen (direct every iteration, vmd every `period` iterations),
+        adapt L at renewals, update the survival multiplier."""
         if len(self.vmd_keybuf) == 0:
             self._vmd_collect_keys()
+        if self.vmd_kl_count > 0:  # realized KL(pi || pi_k) of the last iteration
+            self.vmd_last_kl = self.vmd_kl_sum / self.vmd_kl_count
+        self.vmd_kl_sum, self.vmd_kl_count = 0.0, 0
+        if self.vmd_floor is not None:
+            self._vmd_floor_update()
         # a resumed run without saved VMD state renews at once, starting a mirror step mid-period
         missing = self.vmd_keys is None or (self.vmd_mode == 'vmd' and self.vmd_ref_actor is None)
         if missing or self.vmd_mode == 'direct' or self.epoch % self.vmd_period == 0:  # epoch counts from 0
+            if self.vmd_mode == 'vmd' and self.vmd_kl_target is not None and not missing and self.vmd_last_kl is not None:
+                self.vmd_L = vmd.adapt_L(self.vmd_L, self.vmd_last_kl, float(self.vmd_kl_target), *self.vmd_L_range)
             self.vmd_keys = self.vmd_keybuf.snapshot()
             h = self.vmd_bandwidth
             self.vmd_h = vmd.scott_bandwidth(self.vmd_keys) if h is None else float(h)
@@ -946,17 +1010,17 @@ class SHAC(Agent):
                 self.vmd_ref_rms = deepcopy(self.obs_rms)
 
     def _vmd_bonus(self, i, raw_obs, distr, actions):
-        """What deep_vmd adds to the task reward of step i, for (s_t, a_t). Differentiable through the
-        simulator (the features) and, in vmd mode, through the actions (the mirror term):
+        """What deep_vmd adds to the task reward of step i, for (s_t, a_t), apart from the floor.
+        Differentiable through the simulator (the features) and, in vmd mode, through the actions:
 
             direct: w * (log mu_target - log mu_hat)(phi(s))           (log mu_target = 0 without a target)
             vmd:    the same with mu_hat = mu_k, minus L * log(pi(a|s) / pi_k(a|s))
 
-        Call it before distr is sampled again (entropy() does): log_ratio reads the tanh cache.
+        Also writes phi(s) into the key buffer at the env's episode step. Call it before distr is sampled
+        again (entropy() does): log_ratio reads the tanh cache.
         """
         feat = raw_obs['obs'][:, self.vmd_feature_slice]
-        with torch.no_grad():
-            self.vmd_feat_buf[i] = feat
+        self.vmd_keybuf.write(self.episode_lengths, feat)
         bonus = -vmd.kde_log_density(feat, self.vmd_keys, self.vmd_h)
         if self.vmd_target is not None:
             bonus = bonus + self.vmd_target.log_prob(feat)
@@ -967,26 +1031,51 @@ class SHAC(Agent):
             else:
                 ref_obs = raw_obs
             _, _, ref_distr = self.vmd_ref_actor(self.vmd_ref_encoder(ref_obs))
-            bonus = bonus - self.vmd_L * vmd.log_ratio(distr, ref_distr, actions)
+            ratio = vmd.log_ratio(distr, ref_distr, actions)
+            with torch.no_grad():
+                self.vmd_kl_sum += ratio.sum().item()
+                self.vmd_kl_count += ratio.numel()
+            bonus = bonus - self.vmd_L * ratio
         return bonus
+
+    @torch.no_grad()
+    def _vmd_after_step(self, done):
+        """After env.step and before self.episode_lengths is incremented: close the key buffer's episodes
+        and return the floor reward, eta_bar * s on every step but an early termination (SHAC's test: done
+        before max_episode_length), the gate sigma of Chapter 3."""
+        done = done.bool()
+        self.vmd_keybuf.end_episodes(done, self.episode_lengths)
+        early = done & (self.episode_lengths + 1 < self.max_episode_length)
+        return self._vmd_floor_value() * (~early).float()
 
     def _vmd_state_dict(self):
         """What a resumed run needs to continue the current mirror step exactly: the key buffer, the
-        frozen keys and bandwidth, and the reference pi_k with its normalizer."""
+        frozen keys and bandwidth, the reference pi_k with its normalizer, and the multipliers."""
         ref = self.vmd_ref_actor is not None
-        return {
-            'keybuf': [c.cpu() for c in self.vmd_keybuf.chunks],
+        state = {
+            'keybuf': self.vmd_keybuf.state_dict(),
             'keys': self.vmd_keys.cpu() if self.vmd_keys is not None else None,
             'h': self.vmd_h,
             'ref_actor': self.vmd_ref_actor.state_dict() if ref else None,
             'ref_encoder': self.vmd_ref_encoder.state_dict() if ref else None,
             'ref_rms': self.vmd_ref_rms.state_dict() if ref and self.vmd_ref_rms is not None else None,
+            'L': self.vmd_L,
+            'last_kl': self.vmd_last_kl,
         }
+        if self.vmd_floor is not None:
+            state.update(log_eta_bar=self.vmd_log_eta_bar, s=self.vmd_s, s_frozen=self.vmd_s_frozen)
+        return state
 
     def _vmd_load_state_dict(self, state):
-        self.vmd_keybuf.chunks = [c.to(self.device) for c in state['keybuf']][-self.vmd_keybuf.window :]
+        if isinstance(state.get('keybuf'), dict):  # older checkpoints kept a window of iterations: refilled
+            self.vmd_keybuf.load_state_dict(state['keybuf'])
         self.vmd_keys = state['keys'].to(self.device) if state['keys'] is not None else None
         self.vmd_h = state['h']
+        self.vmd_L = state.get('L', self.vmd_L)
+        self.vmd_last_kl = state.get('last_kl', None)
+        if self.vmd_floor is not None and 'log_eta_bar' in state:
+            self.vmd_log_eta_bar, self.vmd_s, self.vmd_s_frozen = state['log_eta_bar'], state['s'], state['s_frozen']
+            self.vmd_floor_ptr = 0  # the episode history is not saved; it restarts with the run
         if self.vmd_mode == 'vmd' and state['ref_actor'] is not None:
             # the architecture is that of the live actor; deepcopy it, then load pi_k's weights
             self.vmd_ref_actor = deepcopy(self.actor)
@@ -1001,10 +1090,11 @@ class SHAC(Agent):
 
     @torch.no_grad()
     def _vmd_metrics(self):
-        """State entropy and coverage of the features in the key buffer (recent training rollouts), from a
-        histogram on the eval grid; with a target prior also KL(mu_phi || mu_target)."""
+        """State entropy and coverage of the features in the key buffer (the latest episode of each env),
+        from a histogram on the eval grid; with a target prior also KL(mu_phi || mu_target). The
+        multipliers and the realized KL of the last iteration."""
         g = self.vmd_config.eval_grid
-        feats = torch.cat(self.vmd_keybuf.chunks, dim=0)
+        feats = self.vmd_keybuf.all_keys()
         entropy, coverage, outside = vmd.histogram_entropy(feats, g.low, g.high, g.bins)
         metrics = {
             'vmd/state_entropy': entropy,
@@ -1012,9 +1102,21 @@ class SHAC(Agent):
             'vmd/outside_grid': outside,
             'vmd/bandwidth': self.vmd_h,
             'vmd/feature_radius': feats.norm(dim=-1).mean().item(),
+            'vmd/num_keys': feats.shape[0],
         }
         if self.vmd_target is not None:
             metrics['vmd/state_kl'] = vmd.histogram_kl(feats, self.vmd_target, g.low, g.high, g.bins)[0]
+        if self.vmd_mode == 'vmd':
+            metrics['vmd/L'] = self.vmd_L
+            if self.vmd_last_kl is not None:
+                metrics['vmd/kl'] = self.vmd_last_kl
+        if self.vmd_floor is not None:
+            metrics['vmd/eta_bar'] = math.exp(self.vmd_log_eta_bar)
+            metrics['vmd/floor'] = self._vmd_floor_value()
+            if self.vmd_s is not None:
+                metrics['vmd/reward_scale'] = self.vmd_s
+            if self.vmd_early_rate is not None:
+                metrics['vmd/early_rate'] = self.vmd_early_rate
         return metrics
 
     def get_alpha(self, detach=True, scalar=False):

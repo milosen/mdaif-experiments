@@ -8,6 +8,7 @@ from copy import deepcopy
 
 import pytest
 import torch
+from omegaconf import OmegaConf
 
 models = pytest.importorskip('mineral.agents.diffrl.models')
 from mineral.agents.diffrl import vmd
@@ -27,7 +28,9 @@ def make_agent(mode, w=0.5, L=4.0, target=False, obs_dim=40, act_dim=8, n=16):
     a.vmd_target = vmd.GaussianMixture.ring(4, 3.0, 0.75) if target else None
     a.vmd_keys = torch.randn(2000, 2)
     a.vmd_h = 0.3
-    a.vmd_feat_buf = torch.zeros(1, n, 2)
+    a.vmd_keybuf = vmd.EpisodeKeyBuffer(horizon=10, num_envs=n, dim=2, max_keys=100)
+    a.episode_lengths = torch.zeros(n, dtype=torch.long)
+    a.vmd_kl_sum, a.vmd_kl_count = 0.0, 0
     a.vmd_ref_actor = deepcopy(actor).requires_grad_(False)
     a.vmd_ref_encoder = lambda x: x['obs']
     a.vmd_ref_rms = None
@@ -64,7 +67,7 @@ def test_state_bonus_is_minus_w_log_density_and_favours_rare_states():
     b = rollout_bonus(agent, actor, {'obs': obs})
     expected = -0.5 * vmd.kde_log_density(obs[:, -3:-1], agent.vmd_keys, agent.vmd_h)
     assert torch.allclose(b, expected) and b[1] > b[0]
-    assert torch.equal(agent.vmd_feat_buf[0, :2], obs[:, -3:-1])
+    assert torch.equal(agent.vmd_keybuf.feats[0, :2], obs[:, -3:-1])  # written at episode step 0
 
 
 def test_vmd_penalizes_moving_away_from_the_reference():
@@ -96,20 +99,28 @@ def test_log_ratio_refuses_a_stale_tanh_cache():
         vmd.log_ratio(d, ref, a)
 
 
-def resumable(mode, actor, period=10):
-    a, _ = make_agent(mode)
+def resumable(mode, actor, period=10, n=4):
+    a, _ = make_agent(mode, n=n)
     a.actor, a.actor_encoder, a.obs_rms = actor, torch.nn.Identity(), None
     a.device, a.vmd_period, a.vmd_bandwidth = 'cpu', period, None
-    a.vmd_keybuf = vmd.KeyBuffer(window=3, max_keys=100)
+    a.vmd_kl_target, a.vmd_L_range, a.vmd_last_kl, a.vmd_floor = None, (1e-3, 1e3), None, None
+    a.max_episode_length = 10
+    for name in ('_vmd_floor_update', '_vmd_floor_value', '_vmd_collect_keys'):
+        setattr(a, name, types.MethodType(getattr(SHAC, name), a))
     return a
+
+
+def fill(buf):
+    for t in range(buf.feats.shape[0]):
+        buf.write(torch.full((buf.feats.shape[1],), t), torch.randn(buf.feats.shape[1], 2))
 
 
 def test_checkpoint_round_trip_restores_the_mirror_step():
     _, actor = make_agent('vmd')
     src = resumable('vmd', actor)
     src.vmd_ref_encoder = torch.nn.Identity()
-    for _ in range(4):
-        src.vmd_keybuf.add(torch.randn(5, 2))
+    src.vmd_L, src.vmd_last_kl = 2.0, 0.07
+    fill(src.vmd_keybuf)
     with torch.no_grad():
         for p in actor.parameters():
             p.add_(0.3)  # the live actor has moved away from pi_k
@@ -119,7 +130,8 @@ def test_checkpoint_round_trip_restores_the_mirror_step():
     dst.vmd_keys, dst.vmd_ref_actor = None, None
     SHAC._vmd_load_state_dict(dst, state)
     assert torch.equal(dst.vmd_keys, src.vmd_keys) and dst.vmd_h == src.vmd_h
-    assert len(dst.vmd_keybuf.chunks) == 3 and torch.equal(dst.vmd_keybuf.snapshot(), src.vmd_keybuf.snapshot())
+    assert torch.equal(dst.vmd_keybuf.all_keys(), src.vmd_keybuf.all_keys())
+    assert dst.vmd_L == 2.0 and dst.vmd_last_kl == 0.07
     for p, q in zip(dst.vmd_ref_actor.parameters(), src.vmd_ref_actor.parameters()):
         assert torch.equal(p, q) and not p.requires_grad
 
@@ -128,8 +140,71 @@ def test_checkpoint_round_trip_restores_the_mirror_step():
 def test_resume_without_vmd_state_renews_mid_period(mode):
     _, actor = make_agent(mode)
     a = resumable(mode, actor)
-    a.vmd_keybuf.add(torch.randn(50, 2))
+    fill(a.vmd_keybuf)
     a.vmd_keys, a.vmd_ref_actor, a.vmd_ref_encoder, a.epoch = None, None, None, 7  # 7 % 10 != 0
     SHAC._vmd_outer_step(a)
     assert a.vmd_keys is not None and a.vmd_h > 0
     assert (a.vmd_ref_actor is not None) == (mode == 'vmd')
+
+
+def test_L_adapts_at_renewals_only():
+    _, actor = make_agent('vmd')
+    a = resumable('vmd', actor)
+    fill(a.vmd_keybuf)
+    a.vmd_kl_target, a.vmd_L = 0.05, 1.0
+    a.epoch = 0
+    SHAC._vmd_outer_step(a)  # first renewal: no KL measured yet
+    assert a.vmd_L == 1.0
+    a.vmd_kl_sum, a.vmd_kl_count, a.epoch = 0.3 * 10, 10, 5  # mid-step: KL 0.3 recorded, L unchanged
+    SHAC._vmd_outer_step(a)
+    assert a.vmd_L == 1.0 and a.vmd_last_kl == pytest.approx(0.3)
+    a.vmd_kl_sum, a.vmd_kl_count, a.epoch = 0.3 * 10, 10, 10  # renewal: last KL 0.3 > 1.5 * 0.05
+    SHAC._vmd_outer_step(a)
+    assert a.vmd_L == 2.0
+
+
+def floor_agent(mode='direct', period=10):
+    _, actor = make_agent(mode)
+    a = resumable(mode, actor, period=period)
+    fill(a.vmd_keybuf)
+    a.vmd_floor = OmegaConf.create(dict(target=0.05, eta_bar_init=1.0, eta_bar_max=20.0, every=40, warmup=200,
+                                        scale_episodes=30, beta=0.5))
+    a.vmd_log_eta_bar, a.vmd_floor_beta = 0.0, 0.5
+    a.vmd_s, a.vmd_s_frozen, a.vmd_early_rate, a.vmd_floor_ptr = None, False, None, 0
+    a.episode_lengths_hist, a.episode_rewards_hist = [], []
+    return a
+
+
+def test_floor_is_zero_until_the_reward_scale_is_estimated_and_gates_early_terminations():
+    a = floor_agent()
+    a.epoch = 1
+    a.episode_lengths = torch.tensor([3, 9, 9, 4])  # steps taken before this one
+    done = torch.tensor([True, True, False, False])
+    assert torch.equal(SHAC._vmd_after_step(a, done), torch.zeros(4))  # no estimate of s yet
+    a.episode_lengths_hist = [10, 4, 10, 6] * 5
+    a.episode_rewards_hist = [5.0, 1.0, 6.0, 2.0] * 5
+    SHAC._vmd_outer_step(a)
+    assert a.vmd_s == pytest.approx(vmd.reward_scale(a.episode_rewards_hist, a.episode_lengths_hist))
+    assert not a.vmd_s_frozen  # 20 < scale_episodes
+    a.vmd_keybuf.valid[:] = True
+    floor = SHAC._vmd_after_step(a, done)
+    # env 0 terminates early (step 4 of 10): no bonus; env 1 times out (step 10): bonus; envs 2, 3 continue
+    assert floor[0] == 0 and torch.allclose(floor[1:], torch.full((3,), a.vmd_s))
+    assert not a.vmd_keybuf.valid[4:, 0].any() and a.vmd_keybuf.valid[:, 2].all()
+
+
+def test_floor_multiplier_waits_for_warmup_then_rises_with_early_terminations():
+    a = floor_agent(mode='vmd', period=10)
+    a.episode_lengths_hist = [10] * 30 + [4] * 30  # half of the recent episodes end early
+    a.episode_rewards_hist = [5.0] * 30 + [1.0] * 30
+    a.epoch = 160  # an update step before the warmup: the rate is measured, eta_bar stays
+    SHAC._vmd_outer_step(a)
+    assert a.vmd_log_eta_bar == 0.0 and a.vmd_early_rate == pytest.approx(0.5) and a.vmd_s_frozen
+    a.episode_lengths_hist += [4] * 20
+    a.epoch = 200
+    SHAC._vmd_outer_step(a)
+    assert a.vmd_log_eta_bar == pytest.approx(0.5)  # saturated deficit: + beta
+    a.episode_lengths_hist += [10] * 20
+    a.epoch = 240
+    SHAC._vmd_outer_step(a)
+    assert a.vmd_log_eta_bar == pytest.approx(0.0)  # no early terminations: - beta

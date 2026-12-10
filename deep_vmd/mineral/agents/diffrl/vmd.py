@@ -74,34 +74,82 @@ def scott_bandwidth(keys):
     return keys.std(0).mean().item() * n ** (-1.0 / (d + 4))
 
 
-class KeyBuffer:
-    """Features of the last `window` iterations, the sample of the current state-feature marginal.
+class EpisodeKeyBuffer:
+    """Features indexed by episode step: entry (t, b) holds env b's feature at step t of its latest episode
+    that reached step t. The valid entries are a sample of the on-policy visitation over the whole episode,
+    about one episode old at most and fresh near the current step.
 
-    VMD freezes a snapshot of it at each renewal of the reference; the direct gradient refreshes the
-    snapshot every iteration. Rollouts of a window are uniform over the steps of the episodes they
-    cut, so the sample is of the undiscounted (clock-chain) visitation, see the README.
+    A window of recent iterations would not do: SHAC's envs reset together and stay in step once the policy
+    stops falling, so a few iterations cover only a short range of episode steps. When an episode ends at
+    step t, the entries past t belong to an older episode and are invalidated until the next one reaches them.
     """
 
-    def __init__(self, window, max_keys, generator=None):
-        self.window = int(window)
+    def __init__(self, horizon, num_envs, dim, max_keys, device='cpu', generator=None):
+        self.feats = torch.zeros(horizon, num_envs, dim, device=device)
+        self.valid = torch.zeros(horizon, num_envs, dtype=torch.bool, device=device)
         self.max_keys = int(max_keys)
-        self.chunks = []
         self.generator = generator
+        self._envs = torch.arange(num_envs, device=device)
 
-    def add(self, feats):
-        self.chunks.append(feats.detach().reshape(-1, feats.shape[-1]).clone())
-        if len(self.chunks) > self.window:
-            self.chunks.pop(0)
+    @torch.no_grad()
+    def write(self, t, feats):
+        """t: (B,) episode step of each env, feats: (B, d)."""
+        t = t.clamp(max=self.feats.shape[0] - 1)
+        self.feats[t, self._envs] = feats.detach()
+        self.valid[t, self._envs] = True
+
+    @torch.no_grad()
+    def end_episodes(self, done, t_last):
+        """Envs with done=True finished their episode at step t_last: drop their entries past it."""
+        steps = torch.arange(self.valid.shape[0], device=self.valid.device).unsqueeze(-1)  # (T, 1)
+        stale = (steps > t_last.unsqueeze(0)) & done.bool().unsqueeze(0)
+        self.valid &= ~stale
 
     def __len__(self):
-        return sum(c.shape[0] for c in self.chunks)
+        return int(self.valid.sum().item())
+
+    def all_keys(self):
+        return self.feats[self.valid]
 
     def snapshot(self):
-        keys = torch.cat(self.chunks, dim=0)
+        keys = self.all_keys()
         if keys.shape[0] > self.max_keys:
             idx = torch.randperm(keys.shape[0], generator=self.generator, device='cpu')[: self.max_keys]
             keys = keys[idx.to(keys.device)]
         return keys
+
+    def state_dict(self):
+        return {'feats': self.feats.cpu(), 'valid': self.valid.cpu()}
+
+    def load_state_dict(self, state):
+        self.feats.copy_(state['feats'])
+        self.valid.copy_(state['valid'])
+
+
+def reward_scale(returns, lengths):
+    """Per-step reward scale s = std(episode returns) / mean(episode length), as in Chapter 3: the spread of
+    the returns rather than their mean, because the rewards are signed."""
+    returns = torch.as_tensor(returns, dtype=torch.float64)
+    lengths = torch.as_tensor(lengths, dtype=torch.float64)
+    return (returns.std() / lengths.mean()).item()
+
+
+def floor_step(log_eta_bar, rate, target, beta, eta_bar_max):
+    """One update of the survival multiplier (Chapter 3, eq:alg-eta-episode), in units of the reward scale:
+    log eta_bar += beta * clip(rate / target - 1, -1, 1), capped at eta_bar_max. rate is the share of
+    finished episodes that terminated early."""
+    log_eta_bar = log_eta_bar + beta * max(-1.0, min(1.0, rate / target - 1.0))
+    return min(log_eta_bar, math.log(eta_bar_max))
+
+
+def adapt_L(L, kl, kl_target, L_min, L_max):
+    """Adaptive-KL rule (PPO, MDPO) for the mirror step size 1 / L: double L when the realized
+    KL(pi_{k+1} || pi_k) exceeded 1.5 kl_target, halve it when it stayed below kl_target / 1.5."""
+    if kl > 1.5 * kl_target:
+        L = L * 2.0
+    elif kl < kl_target / 1.5:
+        L = L / 2.0
+    return min(max(L, L_min), L_max)
 
 
 @torch.no_grad()

@@ -22,14 +22,36 @@ mineral's `DFlexAntSAPO`), whose auto-tuned action entropy stays on and counts a
 | Method | Config | Reward of SAPO | Renewed |
 |---|---|---|---|
 | SAPO | `DFlexAntSAPO` | `r` | (baseline, w = 0) |
-| Direct | `DFlexAntArenaDirect` | `r − w log μ̂` | μ̂ every iteration: the actor follows ∇J (chain rule) |
-| VMD | `DFlexAntArenaVMD` | `r − w log μ̂_k − L log(π/π_k)` | μ̂_k and π_k every `period` iterations: one mirror step each |
+| Direct | `DFlexAntArenaDirect` | `r − w log μ̂ + floor` | μ̂ every iteration: the actor follows ∇J (chain rule) |
+| VMD | `DFlexAntArenaVMD` | `r − w log μ̂_k − L log(π/π_k) + floor` | μ̂_k and π_k every `period` iterations: one mirror step each |
 
-SAPO vs Direct differs only by the state entropy, Direct vs VMD only by the mirror step. μ̂ is a Gaussian KDE
-of features from the last `key_window` iterations, differentiable in the query, so SAPO backpropagates the
-state term through the simulator. At a renewal π = π_k and the Direct and VMD rewards coincide
+SAPO vs Direct differs only by the state entropy (with its floor), Direct vs VMD only by the mirror step. μ̂ is a
+Gaussian KDE of keys from an episode-step buffer (below), differentiable in the query, so SAPO backpropagates
+the state term through the simulator. At a renewal π = π_k and the Direct and VMD rewards coincide
 (`tests/test_vmd_reward.py`). An optional target prior μ̃ (`vmd.target`) turns the state term into
 `w (log μ̃ − log μ̂)`, the prior free energy of the thesis; `vmd.task_weight=0` makes the objective reward-free.
+
+**Key buffer.** Entry (t, b) holds env b's feature at step t of its latest episode that reached step t, so the
+keys sample the on-policy visitation over the whole episode, about one episode old at most. A window of recent
+iterations would not: SHAC's envs reset together and stay in step once the policy stops falling, so a few
+iterations cover only a short range of episode steps. When an episode ends early at step t, its entries past t
+are dropped until the next episode reaches them. The buffer is filled with one episode of the initial policy.
+
+**Dual reward floor** (`vmd.floor`, Chapter 3). SHAC cuts the bootstrap at early termination (the torso falls),
+so a negative state term would make falling attractive. Every step that does not terminate early earns
+`η̄ · s`, with s = std(returns) / mean(length) frozen after the first `scale_episodes` episodes (zero before
+the first estimate), and η̄ the multiplier of P(early termination) ≤ `target`, updated every `every` iterations
+by log η̄ += β clip(rate / target − 1, −1, 1), capped at `eta_bar_max`, after `warmup` iterations (early falls
+are the untrained policy's, not the bonus's). β defaults to traversing log(η̄_max / η̄_init) in half the run. In
+VMD the updates fall on renewals, so each mirror step solves a problem with η̄, μ̂_k and π_k fixed. The SAPO
+baseline has no floor: its reward is non-negative.
+
+**Trust region** (`vmd.kl_target`, VMD). L is the multiplier of E KL(π ‖ π_k) ≤ ε per mirror step: at each
+renewal it doubles if the realized KL of the step's last iteration exceeded 1.5 ε and halves if it stayed below
+ε / 1.5 (the adaptive-KL rule of PPO and MDPO). ε is in nats per state, summed over the action dimensions, so
+it means the same on every task, unlike L, which is in reward units.
+
+Logged: `vmd/L`, `vmd/kl`, `vmd/eta_bar`, `vmd/floor`, `vmd/reward_scale`, `vmd/early_rate`.
 
 ## Tasks
 
@@ -100,12 +122,13 @@ rotated by each of `--angles` (default 0 15 30 45 90 degrees), the goal-shift ro
 
 ## Known approximations
 
-- **Visitation.** The keys are the features of SHAC's rollout windows, uniform over the steps of the
-  episodes they cut, so μ̂ samples the undiscounted visitation of the episode (the clock chain), while
-  the critic discounts with γ = 0.99. This is the usual mismatch of deep RL (thesis, Ch. 2, *What
-  implementations do*); with 1000-step episodes the effective horizon of the critic is 100 steps.
-- **Keys of π_k.** The keys at a renewal come from the last `key_window` iterations, i.e. from π_k and
-  the iterates just before it, not from fresh rollouts of π_k. Direct uses the same window.
+- **Visitation.** μ̂ samples the on-policy states over the whole episode without discount weights, the
+  same states SAPO learns from: SAPO discounts its returns (γ = 0.99) but bootstraps every 32-step window
+  from wherever the env is. The state term is one more reward inside that discounted return. This is the
+  usual practice of deep RL (thesis, Ch. 2, *What implementations do*).
+- **Keys of π_k.** The keys at a renewal come from the latest episode of each env, so early episode steps
+  are up to an episode (about 31 iterations) old: μ_k mixes π_k with the iterates before it. Direct's μ̂
+  lags in the same way.
 - **Critic lag.** The critic is refit 16 times per iteration but starts each mirror step from the
   critic of the previous reward.
 - **Monitoring metric.** `vmd/state_entropy` and `vmd/coverage` use recent training rollouts. For the

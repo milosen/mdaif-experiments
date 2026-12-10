@@ -7,6 +7,7 @@ import importlib.util
 import math
 import pathlib
 
+import pytest
 import torch
 
 # load vmd.py directly, so the test needs torch only (not the rest of mineral)
@@ -71,12 +72,46 @@ def test_histogram_kl():
     assert abs(kl_one - math.log(4)) < 0.05, kl_one
 
 
-def test_key_buffer_window():
-    buf = vmd.KeyBuffer(window=2, max_keys=10)
-    for i in range(3):
-        buf.add(torch.full((4, 3, 2), float(i)))
-    keys = buf.snapshot()
-    assert keys.shape == (10, 2) and keys.min() >= 1.0
+def test_episode_key_buffer_keeps_the_latest_episode_per_step():
+    buf = vmd.EpisodeKeyBuffer(horizon=5, num_envs=2, dim=2, max_keys=100)
+    for t in range(5):  # env 0 runs a full episode, env 1 too
+        buf.write(torch.tensor([t, t]), torch.full((2, 2), float(t)))
+    assert len(buf) == 10
+    # env 1 starts a new episode and terminates at step 1: its entries for steps 2..4 are stale
+    buf.write(torch.tensor([0, 0]), torch.tensor([[0.0, 0.0], [9.0, 9.0]]))
+    buf.write(torch.tensor([1, 1]), torch.tensor([[1.0, 1.0], [8.0, 8.0]]))
+    buf.end_episodes(torch.tensor([False, True]), torch.tensor([1, 1]))
+    assert len(buf) == 5 + 2
+    keys = buf.all_keys()
+    assert {tuple(k.tolist()) for k in keys} == {(0.0, 0.0), (1.0, 1.0), (2.0, 2.0), (3.0, 3.0), (4.0, 4.0), (9.0, 9.0), (8.0, 8.0)}
+    # steps past the horizon are clamped, not an index error
+    buf.write(torch.tensor([7, 7]), torch.zeros(2, 2))
+    small = vmd.EpisodeKeyBuffer(horizon=5, num_envs=2, dim=2, max_keys=3)
+    small.load_state_dict(buf.state_dict())
+    assert small.snapshot().shape == (3, 2)
+
+
+def test_floor_step_follows_the_relative_deficit():
+    beta, cap = 0.5, 20.0
+    up = vmd.floor_step(0.0, rate=0.5, target=0.05, beta=beta, eta_bar_max=cap)  # deficit saturates at +1
+    assert up == pytest.approx(beta)
+    down = vmd.floor_step(0.0, rate=0.0, target=0.05, beta=beta, eta_bar_max=cap)  # rate 0: -1
+    assert down == pytest.approx(-beta)
+    assert vmd.floor_step(math.log(cap), 1.0, 0.05, beta, cap) == pytest.approx(math.log(cap))  # capped
+    half = vmd.floor_step(0.0, rate=0.075, target=0.05, beta=beta, eta_bar_max=cap)
+    assert half == pytest.approx(0.5 * beta)
+
+
+def test_adapt_L_doubles_and_halves_around_the_kl_target():
+    assert vmd.adapt_L(1.0, kl=0.2, kl_target=0.05, L_min=1e-3, L_max=1e3) == 2.0
+    assert vmd.adapt_L(1.0, kl=0.01, kl_target=0.05, L_min=1e-3, L_max=1e3) == 0.5
+    assert vmd.adapt_L(1.0, kl=0.05, kl_target=0.05, L_min=1e-3, L_max=1e3) == 1.0
+    assert vmd.adapt_L(1e3, kl=1.0, kl_target=0.05, L_min=1e-3, L_max=1e3) == 1e3
+
+
+def test_reward_scale_is_std_of_returns_per_step():
+    s = vmd.reward_scale([10.0, 30.0], [100, 100])
+    assert s == pytest.approx(torch.tensor([10.0, 30.0]).std().item() / 100)
 
 
 def test_log_ratio_of_squashed_normals_is_the_kl_of_the_base_normals():

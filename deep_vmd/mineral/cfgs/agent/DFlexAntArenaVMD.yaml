@@ -8,5 +8,7 @@ defaults:
 shac:
   vmd:
     mode: vmd
-    L: 1.0
+    L: 1.0                   # initial; with kl_target set, adapted at each renewal
+    kl_target: 0.05          # trust region E KL(pi || pi_k) per mirror step, nats summed over action dims
+    L_range: [0.001, 1000.0]
     period: 10
