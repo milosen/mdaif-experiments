@@ -46,7 +46,12 @@ are the untrained policy's, not the bonus's). β defaults to traversing log(η̄
 VMD the updates fall on renewals, so each mirror step solves a problem with η̄, μ̂_k and π_k fixed. The SAPO
 baseline has no floor: its reward is non-negative.
 
-**Trust region** (`vmd.kl_target`, VMD). L is the multiplier of E KL(π ‖ π_k) ≤ ε per mirror step: at each
+**Step size** (`vmd.L`, VMD). L is fixed by default (L = 1), as in the thesis algorithm, where it is the
+smoothness constant. The adaptive variant below is off (`kl_target: null`): on Humanoid the realized KL stayed at
+0.05–0.09 whatever L was, so L doubled to its cap of 1000, and the L-scaled, single-sample log-ratio in the
+critic's targets made the value loss explode (humanoid_pilot, vmd_goal).
+
+**Trust region** (`vmd.kl_target`, VMD, optional). L is the multiplier of E KL(π ‖ π_k) ≤ ε per mirror step: at each
 renewal it doubles if the realized KL of the step's last iteration exceeded 1.5 ε and halves if it stayed below
 ε / 1.5 (the adaptive-KL rule of PPO and MDPO). ε is in nats per state, summed over the action dimensions, so
 it means the same on every task, unlike L, which is in reward units. The mirror term is off for the first `mirror_warmup` (200)

@@ -88,6 +88,12 @@ case "$STUDY" in
     "humanoid_vmd_goal agent=DFlexHumanoidArenaVMD task.env.env_name=humanoid_arena_goal agent.shac.vmd.w=$W agent.shac.vmd.mirror_in=actor"
     "ant_vmd_goal agent=DFlexAntArenaVMD task.env.env_name=ant_arena_goal agent.shac.vmd.w=$W agent.shac.vmd.mirror_in=actor"
   ) ;;
+  # VMD with fixed L = 1 (the default since humanoid_pilot) on Humanoid, before the full humanoid study: 2 seeds on goal
+  # and deceptive. The Ant counterpart is mechanism/vmd_goal_bindL.
+  humanoid_fixedL) SEEDS="${SEEDS_SWEEP:-1 2}"; VARIANTS=(
+    "vmd_goal agent=DFlexHumanoidArenaVMD task.env.env_name=humanoid_arena_goal agent.shac.vmd.w=$W"
+    "vmd_deceptive agent=DFlexHumanoidArenaVMD task.env.env_name=humanoid_arena_deceptive agent.shac.vmd.w=$W"
+  ) ;;
   # Humanoid (arena wrapper of mineral/envs/dflex_arena.py, 3x the simulation cost of ant): one seed of SAPO on
   # forward and of SAPO, Direct, VMD on goal, to check that the Ant settings carry over before the full study
   humanoid_pilot) SEEDS="${SEEDS_PILOT:-1}"; VARIANTS=(
