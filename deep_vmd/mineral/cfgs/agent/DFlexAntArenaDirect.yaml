@@ -1,0 +1,20 @@
+# deep_vmd: SHAC2 (the SHAC of mineral with the settings SAPO builds on) trained on the induced reward
+# of the prior free energy Gamma = KL(mu_phi || mu_target) + tau * E KL(pi || uniform), phi(s) the torso
+# position of ant_arena. Direct mode: the induced reward is renewed every iteration, so the actor follows
+# grad Gamma. Run with task=DFlex task.env.env_name=ant_arena.
+defaults:
+  - DFlexAntSHAC2
+  - _self_
+
+shac:
+  with_logprobs: True  # the policy term of Gamma needs log pi; SAPO's own entropy terms stay off
+
+  vmd:
+    mode: direct
+    tau: 0.1                 # weight of E KL(pi || uniform) in Gamma
+    feature_slice: [-3, -1]  # torso (x, z) in the ant_arena observation
+    target: {modes: 4, radius: 3.0, std: 0.75}  # Gaussian mixture on a ring around the start
+    key_window: 10           # iterations of features that sample mu_k
+    max_keys: 20000
+    bandwidth: null          # KDE bandwidth; null = Scott's rule at each renewal
+    eval_grid: {low: -8.0, high: 8.0, bins: 32}  # histogram estimate of KL(mu_phi || mu_target)

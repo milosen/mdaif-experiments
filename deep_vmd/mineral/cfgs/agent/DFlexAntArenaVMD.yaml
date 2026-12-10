@@ -1,0 +1,12 @@
+# deep_vmd: as DFlexAntArenaDirect, but one mirror step every `period` iterations. The density estimate
+# and the reference pi_k are frozen within a step, and the reward is the induced reward at nu_k plus
+# the mirror term -L * log(pi / pi_k). Step size 1 / L.
+defaults:
+  - DFlexAntArenaDirect
+  - _self_
+
+shac:
+  vmd:
+    mode: vmd
+    L: 1.0
+    period: 10

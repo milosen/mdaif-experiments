@@ -18,6 +18,7 @@ experiments of the dissertation are in [survival-rl](https://github.com/milosen/
 | Ch. 5, Gaussian free energy: double integrator and light-sheet stage | `gaussian_free_energy/` | Deterministic; ground truth from a conic solver. See its README. |
 | Ch. 5, resetting linear diffusion and double well (section *Beyond finite spaces*) | `resetting_diffusion/check.py`, `resetting_diffusion/double_well.py` | Print the checks quoted in the text. The double well is Monte Carlo with a fixed seed. |
 | Ch. 5, PROBE pilot (Masked Pendulum figure and table) | `dreamer/` (R2-Dreamer with the PROBE Masked Pendulum and the kNN state-entropy bonus), `cluster/dreamer.sbatch` | `probe/probe_table.py` and `probe/plot_probe.py` recompute the table and the figure from the evaluation logs in `probe/data/probe_runs.json`. |
+| Ch. 5, Deep VMD on differentiable simulation (DFlex Ant arena) | `deep_vmd/` (mineral's SHAC with Direct and VMD modes) | Needs a CUDA GPU. See `deep_vmd/README_VMD.md`; the first commit of the folder is mineral unmodified. |
 | Ch. 5, residual RL in a measured flow | `active_particle/` (`scripts/residual_ppo.py`, figure: `scripts/plot_residual_thesis.py`) | Needs D. Paul's measured flow in `active_particle/RL-Flowfield/flow_data/`, which is not part of this repository. Details in `active_particle/docs/RESIDUAL_RL.md`. |
 
 Quick checks without a cluster:
