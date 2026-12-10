@@ -13,3 +13,4 @@ shac:
     L_range: [0.001, 1000.0]
     mirror_warmup: 200       # no mirror term before this iteration: learning to stand at SAPO's pace
     period: 10
+    mirror_in: reward        # reward | actor: actor puts -L * log(pi / pi_k) into the actor's return only (SAC/MDPO style)

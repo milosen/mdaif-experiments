@@ -82,6 +82,12 @@ case "$STUDY" in
     "vmd_goal_frozen agent=DFlexAntArenaVMD task.env.env_name=ant_arena_goal agent.shac.vmd.w=$W agent.shac.vmd.L=0.0 agent.shac.vmd.kl_target=null"
     "vmd_goal_bindL agent=DFlexAntArenaVMD task.env.env_name=ant_arena_goal agent.shac.vmd.w=$W agent.shac.vmd.L=1.0 agent.shac.vmd.kl_target=null"
   ) ;;
+  # VMD with the mirror term in the actor's return only (SAC/MDPO style, vmd.mirror_in=actor) instead of the reward
+  # the critic learns: the critic's loss blew up with L in humanoid_pilot/vmd_goal. Goal task, 2 seeds on each body
+  mirror_actor) SEEDS="${SEEDS_SWEEP:-1 2}"; VARIANTS=(
+    "humanoid_vmd_goal agent=DFlexHumanoidArenaVMD task.env.env_name=humanoid_arena_goal agent.shac.vmd.w=$W agent.shac.vmd.mirror_in=actor"
+    "ant_vmd_goal agent=DFlexAntArenaVMD task.env.env_name=ant_arena_goal agent.shac.vmd.w=$W agent.shac.vmd.mirror_in=actor"
+  ) ;;
   # Humanoid (arena wrapper of mineral/envs/dflex_arena.py, 3x the simulation cost of ant): one seed of SAPO on
   # forward and of SAPO, Direct, VMD on goal, to check that the Ant settings carry over before the full study
   humanoid_pilot) SEEDS="${SEEDS_PILOT:-1}"; VARIANTS=(

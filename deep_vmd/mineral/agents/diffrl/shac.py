@@ -634,7 +634,7 @@ class SHAC(Agent):
                 logprob = distr.log_prob(actions).sum(dim=-1)
                 if self.vmd_mode is not None:
                     # deep_vmd: before entropy(), whose rsample overwrites the tanh cache that log_ratio reads
-                    vmd_bonus = self._vmd_bonus(i, raw_obs, distr, actions)
+                    vmd_bonus, vmd_mirror = self._vmd_bonus(i, raw_obs, distr, actions)
                 distr_ent = distr.entropy().sum(dim=-1)
             with torch.no_grad():
                 self.action_buf[i] = actions.clone()
@@ -724,6 +724,12 @@ class SHAC(Agent):
             next_vs = avg_next_values if self.actor_loss_avgcritics else next_values
 
             # compute actor loss
+            if self.vmd_mode is not None:
+                # deep_vmd, mirror_in == 'actor': the mirror term in the actor's return only; self.rew_buf (the
+                # critic's targets) gets rew below without it. vmd_mirror is 0 otherwise.
+                rew_actor = rew + vmd_mirror
+            else:
+                rew_actor = rew
             if self.entropy_in_return:
                 # operations to entropy should be out of place since cloning them further below
                 entropy = distr_ent if self.use_distr_ent else -1.0 * logprob
@@ -732,9 +738,9 @@ class SHAC(Agent):
                     entropy = (entropy + abs(self.target_entropy)) * 0.5
                 if self.scale_by_target_entropy:
                     entropy = entropy * (1.0 / abs(self.target_entropy))
-                rew_acc[i + 1, :] = rew_acc[i, :] + gamma * (rew + alpha * entropy)
+                rew_acc[i + 1, :] = rew_acc[i, :] + gamma * (rew_actor + alpha * entropy)
             else:
-                rew_acc[i + 1, :] = rew_acc[i, :] + gamma * rew
+                rew_acc[i + 1, :] = rew_acc[i, :] + gamma * rew_actor
             if i < self.horizon_len - 1:
                 rets = rew_acc[i + 1, done_env_ids] + self.gamma * gamma[done_env_ids] * next_vs[i + 1, done_env_ids]
                 returns[done_env_ids] += rets
@@ -916,6 +922,10 @@ class SHAC(Agent):
         self.vmd_period = int(c.get('period', 1))
         self.vmd_kl_target = c.get('kl_target', None)
         self.vmd_mirror_warmup = int(c.get('mirror_warmup', 0))
+        # where the mirror term -L * log(pi / pi_k) goes: 'reward' (the induced reward, learnt by the critic too) or
+        # 'actor' (the actor's return only, as in SAC and MDPO; the critic learns the value of the induced reward at nu_k)
+        self.vmd_mirror_in = c.get('mirror_in', 'reward')
+        assert self.vmd_mirror_in in ('reward', 'actor'), self.vmd_mirror_in
         self.vmd_L_range = tuple(c.get('L_range', (1e-3, 1e3)))
         self.vmd_kl_sum, self.vmd_kl_count, self.vmd_last_kl = 0.0, 0, None
         self.vmd_feature_slice = slice(*c.feature_slice)
@@ -1017,7 +1027,10 @@ class SHAC(Agent):
         Differentiable through the simulator (the features) and, in vmd mode, through the actions:
 
             direct: w * (log mu_target - log mu_hat)(phi(s))           (log mu_target = 0 without a target)
-            vmd:    the same with mu_hat = mu_k, minus L * log(pi(a|s) / pi_k(a|s))
+            vmd:    the same with mu_hat = mu_k, minus L * log(pi(a|s) / pi_k(a|s)) if mirror_in == 'reward'
+
+With mirror_in == 'actor' the mirror term is returned separately as the second value (else 0): it then
+enters the actor's return only, as SAC's alpha * log pi does, and not the critic's targets.
 
         Also writes phi(s) into the key buffer at the env's episode step. Call it before distr is sampled
         again (entropy() does): log_ratio reads the tanh cache.
@@ -1038,8 +1051,10 @@ class SHAC(Agent):
             with torch.no_grad():
                 self.vmd_kl_sum += ratio.sum().item()
                 self.vmd_kl_count += ratio.numel()
+            if self.vmd_mirror_in == 'actor':
+                return bonus, -self.vmd_L * ratio
             bonus = bonus - self.vmd_L * ratio
-        return bonus
+        return bonus, 0.0
 
     def _vmd_mirror_active(self):
         """The mirror term is on in vmd mode from iteration mirror_warmup on: before it, the policy learns to

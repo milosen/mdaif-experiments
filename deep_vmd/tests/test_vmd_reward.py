@@ -15,7 +15,7 @@ from mineral.agents.diffrl import vmd
 from mineral.agents.diffrl.shac import SHAC
 
 
-def make_agent(mode, w=0.5, L=4.0, target=False, obs_dim=40, act_dim=8, n=16):
+def make_agent(mode, w=0.5, L=4.0, target=False, obs_dim=40, act_dim=8, n=16, mirror_in='reward'):
     torch.manual_seed(0)
     actor = models.Actor(
         obs_dim, act_dim, fixed_sigma=False,
@@ -23,7 +23,7 @@ def make_agent(mode, w=0.5, L=4.0, target=False, obs_dim=40, act_dim=8, n=16):
         mlp_kwargs=dict(units=[32, 32], norm_type='LayerNorm', act_type='SiLU'),
     )
     a = types.SimpleNamespace()
-    a.vmd_mode, a.vmd_w, a.vmd_L = mode, w, L
+    a.vmd_mode, a.vmd_w, a.vmd_L, a.vmd_mirror_in = mode, w, L, mirror_in
     a.vmd_feature_slice = slice(-3, -1)
     a.vmd_target = vmd.GaussianMixture.ring(4, 3.0, 0.75) if target else None
     a.vmd_keys = torch.randn(2000, 2)
@@ -39,10 +39,16 @@ def make_agent(mode, w=0.5, L=4.0, target=False, obs_dim=40, act_dim=8, n=16):
     return a, actor
 
 
-def rollout_bonus(agent, actor, obs):
+def rollout_parts(agent, actor, obs):
     _, _, distr = actor(obs['obs'])
     actions = distr.rsample()
     return SHAC._vmd_bonus(agent, 0, obs, distr, actions)
+
+
+def rollout_bonus(agent, actor, obs):
+    """What the actor's return gets: the reward part plus the mirror part (0 unless mirror_in == 'actor')."""
+    bonus, mirror = rollout_parts(agent, actor, obs)
+    return bonus + mirror
 
 
 @pytest.mark.parametrize('target', [False, True])
@@ -85,6 +91,24 @@ def test_vmd_penalizes_moving_away_from_the_reference():
     b_direct = rollout_bonus(direct, actor, obs).mean()
     # the difference is -L * E log(pi / pi_k) = -L * KL < 0
     assert b_vmd < b_direct
+
+
+def test_mirror_in_actor_moves_the_mirror_term_out_of_the_reward():
+    obs = {'obs': torch.randn(64, 40)}
+    in_reward, actor = make_agent('vmd', n=64)
+    in_actor, _ = make_agent('vmd', n=64, mirror_in='actor')
+    with torch.no_grad():
+        for p in actor.mu.parameters():
+            p.add_(0.5)
+    torch.manual_seed(3)
+    b_reward, m_reward = rollout_parts(in_reward, actor, obs)
+    torch.manual_seed(3)
+    b_actor, m_actor = rollout_parts(in_actor, actor, obs)
+    assert m_reward == 0.0  # all in the reward, which the critic learns
+    assert torch.allclose(b_actor + m_actor, b_reward, atol=1e-5)  # the actor sees the same total
+    assert m_actor.mean() < 0  # -L * KL(pi || pi_k) with pi moved away from pi_k
+    m_actor.sum().backward()  # the mirror part is differentiable in the actor
+    assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in actor.parameters())
 
 
 def test_log_ratio_refuses_a_stale_tanh_cache():
