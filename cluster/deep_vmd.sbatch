@@ -7,6 +7,7 @@
 #   sbatch --array=0-0 cluster/deep_vmd.sbatch pilot
 #   sbatch --array=0-3 cluster/deep_vmd.sbatch sapo          # 3 tasks x 5 seeds = 15 runs -> 4 array tasks
 #   sbatch --array=0-0 cluster/deep_vmd.sbatch vmd_pilot     # 4 runs; then wsweep (0-2), main (0-7), ablation (0-4)
+#   sbatch --array=0-0 cluster/deep_vmd.sbatch humanoid_pilot          # then humanoid (0-11); W=0.1 sbatch ... to change w
 # Arguments: <study> [extra hydra overrides]. SEEDS overrides the seeds (default "1 2 3 4 5").
 # Output: /ptmp/$USER/mdpo/deep_vmd/<study>/<variant>/s<seed>/ with mineral's logdir (tensorboard, ckpt/),
 # stdout.log and DONE or FAILED. Finished runs are skipped on resubmission; unfinished ones are restarted.
@@ -31,6 +32,7 @@ EXTRA="$*"
 SIF="${SIF:-$HOME/containers/deep_vmd.sif}"
 SEEDS="${SEEDS:-1 2 3 4 5}"
 PER_GPU=4
+W="${W:-0.03}"  # state-entropy weight of Direct and VMD in the humanoid studies
 
 COMMON="task=DFlex wandb.mode=disabled run=train agent.shac.max_epochs=2000 agent.shac.max_agent_steps=4.1e6"
 case "$STUDY" in
@@ -73,6 +75,23 @@ case "$STUDY" in
     for eps in 0.01 0.05 0.2; do for k in 5 20; do
       VARIANTS+=("vmd_deceptive_kl${eps}_p${k} agent=DFlexAntArenaVMD task.env.env_name=ant_arena_deceptive agent.shac.vmd.kl_target=$eps agent.shac.vmd.period=$k")
     done; done ;;
+  # Humanoid (arena wrapper of mineral/envs/dflex_arena.py, 3x the simulation cost of ant): one seed of SAPO on
+  # forward and of SAPO, Direct, VMD on goal, to check that the Ant settings carry over before the full study
+  humanoid_pilot) SEEDS="${SEEDS_PILOT:-1}"; VARIANTS=(
+    "sapo_forward agent=DFlexHumanoidSAPO task.env.env_name=humanoid_arena"
+    "sapo_goal agent=DFlexHumanoidSAPO task.env.env_name=humanoid_arena_goal"
+    "direct_goal agent=DFlexHumanoidArenaDirect task.env.env_name=humanoid_arena_goal agent.shac.vmd.w=$W"
+    "vmd_goal agent=DFlexHumanoidArenaVMD task.env.env_name=humanoid_arena_goal agent.shac.vmd.w=$W"
+  ) ;;
+  # Humanoid study: SAPO, Direct, VMD on the three tasks, 5 seeds (45 runs -> array 0-11). The SAPO runs have no
+  # vmd config, so w comes from W (default 0.03, the best value of wsweep on ant) and not from an extra override
+  humanoid) VARIANTS=()
+    for t in forward goal deceptive; do
+      E=$([[ $t == forward ]] && echo humanoid_arena || echo humanoid_arena_$t)
+      VARIANTS+=("sapo_$t agent=DFlexHumanoidSAPO task.env.env_name=$E")
+      VARIANTS+=("direct_$t agent=DFlexHumanoidArenaDirect task.env.env_name=$E agent.shac.vmd.w=$W")
+      VARIANTS+=("vmd_$t agent=DFlexHumanoidArenaVMD task.env.env_name=$E agent.shac.vmd.w=$W")
+    done ;;
   *) echo "unknown study $STUDY"; exit 1 ;;
 esac
 

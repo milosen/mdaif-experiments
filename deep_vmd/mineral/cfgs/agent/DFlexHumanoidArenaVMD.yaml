@@ -1,0 +1,12 @@
+# deep_vmd, VMD on Humanoid: DFlexAntArenaVMD with the network of DFlexHumanoidSAPO.
+defaults:
+  - DFlexAntArenaVMD
+  - _self_
+
+network:
+  actor_kwargs:
+    mlp_kwargs:
+      units: [256, 128]
+  critic_kwargs:
+    mlp_kwargs:
+      units: [128, 128]

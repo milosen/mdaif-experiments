@@ -1,0 +1,12 @@
+# SAPO on DFlex Humanoid: the Ant SAPO settings with the Humanoid network sizes of SHAC (Xu et al. 2022)
+defaults:
+  - DFlexAntSAPO
+  - _self_
+
+network:
+  actor_kwargs:
+    mlp_kwargs:
+      units: [256, 128]
+  critic_kwargs:
+    mlp_kwargs:
+      units: [128, 128]

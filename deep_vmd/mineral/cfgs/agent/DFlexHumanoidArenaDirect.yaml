@@ -1,0 +1,13 @@
+# deep_vmd, Direct on Humanoid: DFlexAntArenaDirect with the network of DFlexHumanoidSAPO.
+# Run with task=DFlex task.env.env_name=humanoid_arena (or humanoid_arena_goal, humanoid_arena_deceptive).
+defaults:
+  - DFlexAntArenaDirect
+  - _self_
+
+network:
+  actor_kwargs:
+    mlp_kwargs:
+      units: [256, 128]
+  critic_kwargs:
+    mlp_kwargs:
+      units: [128, 128]

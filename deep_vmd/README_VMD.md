@@ -65,6 +65,11 @@ All on the DFlex Ant with the torso position observed (`mineral/envs/dflex_arena
 | `ant_arena_goal` | posture + 2·exp(−‖p − g‖²/(2·0.5²)), g at 4 m | exploration: no gradient reaches the start |
 | `ant_arena_deceptive` | the same + 0.5·exp(−‖p − d‖²/(2·1²)), d at 1.5 m opposite | exploration against a local optimum |
 
+The same three tasks exist on the DFlex Humanoid as `humanoid_arena{,_goal,_deceptive}`. There the posture is the
+stock Humanoid reward without progress and heading (upright, height, action penalty, at most 1.1 per step), and
+the bump weights are 3 and 0.75. Agents: `DFlexHumanoidSAPO` (the Ant SAPO settings with the Humanoid networks of
+SHAC, actor 256-128, critic 128-128) and `DFlexHumanoidArena{Direct,VMD}`.
+
 Goal parameters are hydra overrides, e.g. `+task.env.goal_angle=30 +task.env.goal_distance=5`. The goal is not
 observed, so evaluating a trained policy with a moved goal (`goal_angle`) tests robustness to a shifted reward.
 
@@ -74,8 +79,9 @@ observed, so evaluating a trained policy with a moved goal (`goal_angle`) tests 
 |---|---|
 | `mineral/agents/diffrl/vmd.py` | new: target mixture, KDE log-density, key buffer, histogram entropy and KL, `log_ratio` |
 | `mineral/agents/diffrl/shac.py` | hooks `_init_vmd`, `_vmd_outer_step`, `_vmd_bonus`, `_vmd_metrics`, VMD state in checkpoints; the bonus is added to the task reward in `compute_actor_loss`. Without a `vmd` config block SHAC and SAPO run as upstream. |
-| `mineral/envs/dflex_arena.py`, `mineral/envs/dflex.py` | new envs `ant_arena{,_goal,_deceptive}`: AntEnv with torso (x, z) and phase t/T appended to the observation, and the goal rewards |
+| `mineral/envs/dflex_arena.py`, `mineral/envs/dflex.py` | new envs `ant_arena{,_goal,_deceptive}` and `humanoid_arena{,_goal,_deceptive}`: AntEnv / HumanoidEnv with torso (x, z) and phase t/T appended to the observation, and the goal rewards |
 | `mineral/cfgs/agent/DFlexAntArena{Direct,VMD}.yaml` | the two variants |
+| `mineral/cfgs/agent/DFlexHumanoid{SAPO,ArenaDirect,ArenaVMD}.yaml` | the same on Humanoid, with SHAC's Humanoid networks |
 | `run_ant_arena.sh` | one run |
 | `tests/` | CPU checks, no simulator |
 

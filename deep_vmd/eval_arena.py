@@ -94,7 +94,7 @@ def set_goal(env, angle_deg, base):
 
 def evaluate(run_dir, angles, num_envs, device):
     cfg, env, agent = build(run_dir, num_envs, device)
-    assert hasattr(env, 'arena_task'), f'{run_dir}: not an ant_arena run'
+    assert hasattr(env, 'arena_task'), f'{run_dir}: not an arena run'
     goal_task = env.arena_task != 'forward'
     base = float(cfg.task.env.get('goal_angle', 0.0))
     results = []
