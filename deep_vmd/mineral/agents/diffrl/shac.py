@@ -632,14 +632,14 @@ class SHAC(Agent):
 
             if self.with_logprobs:
                 logprob = distr.log_prob(actions).sum(dim=-1)
+                if self.vmd_mode is not None:
+                    # deep_vmd: before entropy(), whose rsample overwrites the tanh cache that log_ratio reads
+                    vmd_rew = self._vmd_reward(i, raw_obs, distr, actions, logprob)
                 distr_ent = distr.entropy().sum(dim=-1)
             with torch.no_grad():
                 self.action_buf[i] = actions.clone()
                 self.mus[i, ...] = mu.clone()
                 self.sigmas[i, ...] = sigma.clone()
-
-            if self.vmd_mode is not None:
-                vmd_rew = self._vmd_reward(i, raw_obs, distr, actions, logprob)
 
             obs, rew, done, extra_info = self.env.step(actions)
             obs = self._convert_obs(obs)

@@ -70,3 +70,17 @@ def test_vmd_penalizes_moving_away_from_the_reference():
     r_direct = rollout_reward(direct, actor, obs).mean()
     # the difference is -(L - tau) * E log(pi / pi_k) = -(L - tau) * KL < 0
     assert r_vmd < r_direct
+
+
+def test_log_ratio_refuses_a_stale_tanh_cache():
+    # compute_actor_loss calls distr.entropy() after the reward hook; entropy() resamples and replaces the
+    # cached pre-tanh sample, after which atanh(actions) would be NaN for saturated actions
+    from mineral.nets.distributions import SquashedNormal
+
+    mu = torch.full((4, 8), 6.0)
+    d, ref = SquashedNormal(mu, torch.full_like(mu, 2.0)), SquashedNormal(mu + 0.1, torch.full_like(mu, 2.0))
+    a = d.rsample()
+    assert torch.isfinite(vmd.log_ratio(d, ref, a)).all()
+    d.entropy()
+    with pytest.raises(RuntimeError):
+        vmd.log_ratio(d, ref, a)

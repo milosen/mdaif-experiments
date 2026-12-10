@@ -137,9 +137,13 @@ def log_ratio(distr, ref_distr, actions):
     of the base normals at the pre-tanh sample. The sample is taken from the transform's cache
     (cache_size=1 in mineral's TanhTransform), which is exact even where tanh saturates; inverting a
     saturated action under the reference would overflow. The result is differentiable in the actor's
-    parameters, pathwise through the sample, as SAPO's log-probabilities are.
+    parameters, pathwise through the sample, as SAPO's log-probabilities are. Any later sample from
+    distr (distr.entropy() draws one) overwrites the cache, so call this first; a stale cache raises.
     """
     if hasattr(distr, 'base_dist') and hasattr(distr, 'transforms'):
+        cached = getattr(distr.transforms[0], '_cached_x_y', (None, None))
+        if cached[1] is not actions:
+            raise RuntimeError('log_ratio: tanh cache does not hold these actions; call it before sampling again')
         u = distr.transforms[0].inv(actions)
         return (distr.base_dist.log_prob(u) - ref_distr.base_dist.log_prob(u)).sum(-1)
     return (distr.log_prob(actions) - ref_distr.log_prob(actions)).sum(-1)
