@@ -32,7 +32,7 @@ EXTRA="$*"
 SIF="${SIF:-$HOME/containers/deep_vmd.sif}"
 SEEDS="${SEEDS:-1 2 3 4 5}"
 PER_GPU=4
-W="${W:-0.03}"  # state-entropy weight of Direct and VMD in the humanoid studies
+W="${W:-0.03}"  # state-entropy weight of Direct and VMD in the mechanism and humanoid studies
 
 COMMON="task=DFlex wandb.mode=disabled run=train agent.shac.max_epochs=2000 agent.shac.max_agent_steps=4.1e6"
 case "$STUDY" in
@@ -75,6 +75,13 @@ case "$STUDY" in
     for eps in 0.01 0.05 0.2; do for k in 5 20; do
       VARIANTS+=("vmd_deceptive_kl${eps}_p${k} agent=DFlexAntArenaVMD task.env.env_name=ant_arena_deceptive agent.shac.vmd.kl_target=$eps agent.shac.vmd.period=$k")
     done; done ;;
+  # what VMD's gain comes from, on the goal task at the w of main, 5 seeds (10 runs -> array 0-2), compared with
+  # direct_goal and vmd_goal of main: frozen = mu_k and the induced reward frozen for `period` iterations but no mirror
+  # term (L = 0, not adapted); bindL = VMD with the mirror term at a fixed L = 1 (bound in vmd_pilot), not adapted
+  mechanism) VARIANTS=(
+    "vmd_goal_frozen agent=DFlexAntArenaVMD task.env.env_name=ant_arena_goal agent.shac.vmd.w=$W agent.shac.vmd.L=0.0 agent.shac.vmd.kl_target=null"
+    "vmd_goal_bindL agent=DFlexAntArenaVMD task.env.env_name=ant_arena_goal agent.shac.vmd.w=$W agent.shac.vmd.L=1.0 agent.shac.vmd.kl_target=null"
+  ) ;;
   # Humanoid (arena wrapper of mineral/envs/dflex_arena.py, 3x the simulation cost of ant): one seed of SAPO on
   # forward and of SAPO, Direct, VMD on goal, to check that the Ant settings carry over before the full study
   humanoid_pilot) SEEDS="${SEEDS_PILOT:-1}"; VARIANTS=(
