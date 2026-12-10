@@ -8,6 +8,7 @@
 import collections
 import itertools
 import json
+import math
 import os
 import re
 from copy import deepcopy
@@ -23,7 +24,7 @@ from ...common.reward_shaper import RewardShaper
 from ...common.timer import Timer
 from ...common.tracker import Tracker
 from ..agent import Agent
-from . import models
+from . import models, vmd
 from .utils import CriticDataset, adaptive_scheduler, grad_norm, policy_kl, soft_update
 
 
@@ -206,6 +207,12 @@ class SHAC(Agent):
         # --- Timing ---
         self.timer = Timer()
 
+        # --- Deep VMD (deep_vmd): off unless the config has a `vmd` block ---
+        self.vmd_config = self.shac_config.get('vmd', None)
+        self.vmd_mode = self.vmd_config.mode if self.vmd_config is not None else None  # None | direct | vmd
+        if self.vmd_mode is not None:
+            self._init_vmd()
+
     def create_buffers(self, T, B):
         self.obs_buf = {k: torch.zeros((T, B) + v, dtype=torch.float32, device=self.device) for k, v in self.obs_space.items()}
         self.action_buf = torch.zeros((T, B, self.action_dim), dtype=torch.float32, device=self.device)
@@ -334,6 +341,9 @@ class SHAC(Agent):
             else:
                 raise NotImplementedError(self.shac_config.lr_schedule)
 
+            if self.vmd_mode is not None:
+                self._vmd_outer_step()
+
             # train actor
             self.timer.start("train/update_actor")
             self.actor_encoder.train()
@@ -391,6 +401,8 @@ class SHAC(Agent):
             if self.with_autoent:
                 metrics["entropy_alpha"] = self.get_alpha(scalar=True)
             metrics = {f"train_stats/{k}": v for k, v in metrics.items()}
+            if self.vmd_mode is not None:
+                metrics.update(self._vmd_metrics())
 
             # timing metrics
             timings_total_names = ("train/update_actor", "train/make_critic_dataset", "train/update_critic")
@@ -593,6 +605,7 @@ class SHAC(Agent):
         # initialize trajectory to cut off gradients between episodes.
         obs = self.env.initialize_trajectory()
         obs = self._convert_obs(obs)
+        raw_obs = obs  # deep_vmd: features and the reference policy need the unnormalized observation
 
         if self.obs_rms is not None:
             # update obs rms
@@ -625,13 +638,20 @@ class SHAC(Agent):
                 self.mus[i, ...] = mu.clone()
                 self.sigmas[i, ...] = sigma.clone()
 
+            if self.vmd_mode is not None:
+                vmd_rew = self._vmd_reward(i, raw_obs, distr, actions, logprob)
+
             obs, rew, done, extra_info = self.env.step(actions)
             obs = self._convert_obs(obs)
+            raw_obs = obs
 
             with torch.no_grad():
                 raw_rew = rew.clone()
             # scale the reward
             rew = self.reward_shaper(rew)
+            if self.vmd_mode is not None:
+                # the task reward is only logged; the agent is trained on the induced reward
+                rew = self.reward_shaper(vmd_rew)
 
             # update episode metrics
             with torch.no_grad():
@@ -768,6 +788,8 @@ class SHAC(Agent):
                         self.episode_gamma[done_env_id] = 1.0
 
         self.agent_steps += self.horizon_len * self.num_envs
+        if self.vmd_mode is not None:
+            self.vmd_keybuf.add(self.vmd_feat_buf)
         return returns, logprobs, distr_ents
 
     def update_critic(self, dataset):
@@ -863,6 +885,104 @@ class SHAC(Agent):
                 self.target_values[i] = (1.0 - self.lam) * Ai + lam * Bi
         else:
             raise NotImplementedError(self.critic_method)
+
+    # --- Deep VMD (deep_vmd) ---
+    #
+    # Gamma(nu) = KL(mu_phi || mu_target) + tau * E_mu KL(pi || uniform), the prior free energy of the
+    # thesis on the feature marginal. Both modes train SHAC on a reward and differ only in what is frozen:
+    #   direct: the induced reward of Gamma at the current policy, renewed every iteration, so the actor
+    #           follows the gradient of Gamma itself (chain rule: grad Gamma(nu_theta) is the policy
+    #           gradient of the reward -grad Gamma(nu_theta) held fixed);
+    #   vmd:    the induced reward at nu_k plus the mirror term -L * log(pi / pi_k), with nu_k (the density
+    #           estimate) and pi_k (the reference) frozen for `period` iterations, one mirror step each.
+
+    def _init_vmd(self):
+        c = self.vmd_config
+        assert self.vmd_mode in ('direct', 'vmd'), self.vmd_mode
+        # the policy term of Gamma is part of the reward, so SAPO's own entropy terms must be off
+        assert self.with_logprobs, 'deep_vmd needs shac.with_logprobs=True'
+        assert not self.with_autoent and self.entropy_coef is None, 'deep_vmd replaces the entropy term'
+        assert not self.entropy_in_return and not self.entropy_in_targets, 'deep_vmd replaces the entropy term'
+        self.vmd_tau = float(c.tau)
+        self.vmd_L = float(c.get('L', c.tau))
+        self.vmd_period = int(c.get('period', 1))
+        self.vmd_feature_slice = slice(*c.feature_slice)
+        t = c.target
+        self.vmd_target = vmd.GaussianMixture.ring(t.modes, t.radius, t.std, device=self.device)
+        self.vmd_bandwidth = c.get('bandwidth', None)
+        self.vmd_keybuf = vmd.KeyBuffer(c.key_window, c.max_keys)
+        self.vmd_keys, self.vmd_h = None, None
+        self.vmd_ref_actor, self.vmd_ref_encoder, self.vmd_ref_rms = None, None, None
+        self.vmd_feat_buf = torch.zeros((self.horizon_len, self.num_envs, 2), dtype=torch.float32, device=self.device)
+
+    @torch.no_grad()
+    def _vmd_collect_keys(self):
+        """Fill the key buffer with rollouts of the initial policy, then restart all episodes."""
+        obs = self._convert_obs(self.env.initialize_trajectory())
+        for _ in range(self.vmd_keybuf.window):
+            feats = []
+            for _ in range(self.horizon_len):
+                feats.append(obs['obs'][:, self.vmd_feature_slice].clone())
+                nobs = {k: self.obs_rms[k].normalize(v) for k, v in obs.items()} if self.obs_rms is not None else obs
+                obs, _, _, _ = self.env.step(self.get_actions(nobs, sample=True))
+                obs = self._convert_obs(obs)
+            self.vmd_keybuf.add(torch.stack(feats))
+        self.env.reset()
+
+    @torch.no_grad()
+    def _vmd_outer_step(self):
+        """Renew what is frozen: direct every iteration, vmd every `period` iterations."""
+        if len(self.vmd_keybuf) == 0:
+            self._vmd_collect_keys()
+        if self.vmd_mode == 'direct' or self.epoch % self.vmd_period == 0:  # epoch counts from 0
+            self.vmd_keys = self.vmd_keybuf.snapshot()
+            h = self.vmd_bandwidth
+            self.vmd_h = vmd.scott_bandwidth(self.vmd_keys) if h is None else float(h)
+            if self.vmd_mode == 'vmd':
+                self.vmd_ref_actor = deepcopy(self.actor).eval().requires_grad_(False)
+                self.vmd_ref_encoder = deepcopy(self.actor_encoder).eval().requires_grad_(False)
+                self.vmd_ref_rms = deepcopy(self.obs_rms)
+
+    def _vmd_reward(self, i, raw_obs, distr, actions, logprob):
+        """Reward of step i for (s_t, a_t). Differentiable through the simulator (the features) and
+        through the actions (the policy terms):
+
+            direct: log mu_target(phi(s)) - log mu_hat(phi(s)) - tau * log pi(a|s)
+            vmd:    the same minus (L - tau) * log(pi(a|s) / pi_k(a|s)), which together is
+                    log mu_target - log mu_hat - tau * log pi_k(a|s) - L * log(pi(a|s) / pi_k(a|s)),
+                    the induced reward at nu_k plus the mirror term.
+        """
+        feat = raw_obs['obs'][:, self.vmd_feature_slice]
+        with torch.no_grad():
+            self.vmd_feat_buf[i] = feat
+        log_target = self.vmd_target.log_prob(feat)
+        log_density = vmd.kde_log_density(feat, self.vmd_keys, self.vmd_h)
+        rew = log_target - log_density - self.vmd_tau * logprob
+        if self.vmd_mode == 'vmd':
+            if self.vmd_ref_rms is not None:
+                ref_obs = {k: self.vmd_ref_rms[k].normalize(v) for k, v in raw_obs.items()}
+            else:
+                ref_obs = raw_obs
+            _, _, ref_distr = self.vmd_ref_actor(self.vmd_ref_encoder(ref_obs))
+            rew = rew - (self.vmd_L - self.vmd_tau) * vmd.log_ratio(distr, ref_distr, actions)
+        return rew
+
+    @torch.no_grad()
+    def _vmd_metrics(self):
+        """Gamma of the recent policies, from the features in the key buffer (state part) and this
+        iteration's log-probabilities (policy part). KL(pi || uniform on [-1, 1]^A) = E log pi + A log 2."""
+        g = self.vmd_config.eval_grid
+        feats = torch.cat(self.vmd_keybuf.chunks, dim=0)
+        state_kl, outside = vmd.histogram_kl(feats, self.vmd_target, g.low, g.high, g.bins)
+        policy_kl = self.logprobs.mean().item() + self.num_actions * math.log(2.0)
+        return {
+            'vmd/gamma': state_kl + self.vmd_tau * policy_kl,
+            'vmd/state_kl': state_kl,
+            'vmd/policy_kl': policy_kl,
+            'vmd/outside_grid': outside,
+            'vmd/bandwidth': self.vmd_h,
+            'vmd/feature_radius': feats.norm(dim=-1).mean().item(),
+        }
 
     def get_alpha(self, detach=True, scalar=False):
         if self.shac_config.get("alpha", None) is None:

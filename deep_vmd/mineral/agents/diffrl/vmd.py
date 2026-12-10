@@ -128,3 +128,18 @@ def histogram_kl(samples, target, low, high, bins):
     kl = (p[mask] * (torch.log(p[mask]) - log_q[mask])).sum()
     outside = 1.0 - inside.float().mean()
     return kl.item(), outside.item()
+
+
+def log_ratio(distr, ref_distr, actions):
+    """log pi(a|s) - log pi_k(a|s) for actions sampled from distr, summed over action dimensions.
+
+    For squashed normals the tanh Jacobian is the same in both terms and cancels, so the ratio is that
+    of the base normals at the pre-tanh sample. The sample is taken from the transform's cache
+    (cache_size=1 in mineral's TanhTransform), which is exact even where tanh saturates; inverting a
+    saturated action under the reference would overflow. The result is differentiable in the actor's
+    parameters, pathwise through the sample, as SAPO's log-probabilities are.
+    """
+    if hasattr(distr, 'base_dist') and hasattr(distr, 'transforms'):
+        u = distr.transforms[0].inv(actions)
+        return (distr.base_dist.log_prob(u) - ref_distr.base_dist.log_prob(u)).sum(-1)
+    return (distr.log_prob(actions) - ref_distr.log_prob(actions)).sum(-1)
