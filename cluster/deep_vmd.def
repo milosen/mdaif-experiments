@@ -3,6 +3,7 @@
 # Build ON A RAVEN LOGIN NODE (needs internet), from the synced repo root:
 #   DEF=cluster/deep_vmd.def bash cluster/build.sh ~/containers/deep_vmd.sif
 #
+# Ubuntu 24.04: Raven's fakeroot library needs glibc >= 2.38 (22.04 has 2.35).
 # DFlex compiles its CUDA kernels at the first import (torch.utils.cpp_extension.load_inline), so the image
 # needs nvcc, hence the CUDA *devel* base. Two patches to DFlex's adjoint.py (rewarped/DiffRL @ 1e876f3):
 #  - the kernels are built in $DFLEX_KERNEL_DIR instead of the package directory, which is read-only here;
@@ -11,7 +12,7 @@
 # The code is not baked in: jobs bind the synced repo and set PYTHONPATH=/workspace/deep_vmd.
 
 Bootstrap: docker
-From: nvidia/cuda:12.4.1-devel-ubuntu22.04
+From: nvidia/cuda:12.6.3-devel-ubuntu24.04
 
 %labels
     Author Nikola Milosevic
@@ -30,7 +31,7 @@ From: nvidia/cuda:12.4.1-devel-ubuntu22.04
     uv python install 3.10
     uv venv --python 3.10 /opt/venv
     PIP="uv pip install --python /opt/venv/bin/python"
-    $PIP torch==2.5.1 --index-url https://download.pytorch.org/whl/cu124
+    $PIP torch==2.6.0 --index-url https://download.pytorch.org/whl/cu126
     $PIP "numpy<2" ninja urchin usd-core gym==0.23.1 \
         hydra-core hydra_colorlog wandb termcolor tensorboard pandas tabulate scipy pytest \
         "dflex @ git+https://github.com/rewarped/DiffRL@1e876f3"
