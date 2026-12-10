@@ -99,3 +99,11 @@ def test_log_ratio_of_squashed_normals_is_the_kl_of_the_base_normals():
     est = torch.stack(est)
     assert torch.isfinite(est).all()
     assert abs(est.mean().item() - kl_true.item()) < 0.03, (est.mean(), kl_true)
+
+
+def test_histogram_entropy_of_a_uniform_square():
+    torch.manual_seed(0)
+    x = torch.rand(200000, 2) * 2.0 - 1.0  # uniform on [-1, 1]^2, entropy log 4
+    h, coverage, outside = vmd.histogram_entropy(x, -2.0, 2.0, 40)
+    assert abs(h - math.log(4.0)) < 0.01
+    assert coverage == 400 and outside == 0.0

@@ -1,4 +1,4 @@
-"""The reward hook of shac.py (SHAC._vmd_reward) on a real mineral actor, without a simulator.
+"""The bonus hook of shac.py (SHAC._vmd_bonus) on a real mineral actor, without a simulator.
 
     cd deep_vmd && python -m pytest tests/test_vmd_reward.py -q
 """
@@ -14,7 +14,7 @@ from mineral.agents.diffrl import vmd
 from mineral.agents.diffrl.shac import SHAC
 
 
-def make_agent(mode, tau=1.0, L=4.0, obs_dim=40, act_dim=8, n=16):
+def make_agent(mode, w=0.5, L=4.0, target=False, obs_dim=40, act_dim=8, n=16):
     torch.manual_seed(0)
     actor = models.Actor(
         obs_dim, act_dim, fixed_sigma=False,
@@ -22,9 +22,9 @@ def make_agent(mode, tau=1.0, L=4.0, obs_dim=40, act_dim=8, n=16):
         mlp_kwargs=dict(units=[32, 32], norm_type='LayerNorm', act_type='SiLU'),
     )
     a = types.SimpleNamespace()
-    a.vmd_mode, a.vmd_tau, a.vmd_L = mode, tau, L
+    a.vmd_mode, a.vmd_w, a.vmd_L = mode, w, L
     a.vmd_feature_slice = slice(-3, -1)
-    a.vmd_target = vmd.GaussianMixture.ring(4, 3.0, 0.75)
+    a.vmd_target = vmd.GaussianMixture.ring(4, 3.0, 0.75) if target else None
     a.vmd_keys = torch.randn(2000, 2)
     a.vmd_h = 0.3
     a.vmd_feat_buf = torch.zeros(1, n, 2)
@@ -34,42 +34,52 @@ def make_agent(mode, tau=1.0, L=4.0, obs_dim=40, act_dim=8, n=16):
     return a, actor
 
 
-def rollout_reward(agent, actor, obs):
+def rollout_bonus(agent, actor, obs):
     _, _, distr = actor(obs['obs'])
     actions = distr.rsample()
-    logprob = distr.log_prob(actions).sum(-1)
-    return SHAC._vmd_reward(agent, 0, obs, distr, actions, logprob)
+    return SHAC._vmd_bonus(agent, 0, obs, distr, actions)
 
 
-def test_vmd_equals_direct_at_renewal_and_is_differentiable():
+@pytest.mark.parametrize('target', [False, True])
+def test_vmd_equals_direct_at_renewal_and_is_differentiable(target):
     obs = {'obs': torch.randn(16, 40, requires_grad=True)}
-    direct, actor = make_agent('direct')
-    mirror, _ = make_agent('vmd')
+    direct, actor = make_agent('direct', target=target)
+    mirror, _ = make_agent('vmd', target=target)
     torch.manual_seed(1)
-    r_direct = rollout_reward(direct, actor, obs)
+    b_direct = rollout_bonus(direct, actor, obs)
     torch.manual_seed(1)
-    r_vmd = rollout_reward(mirror, actor, obs)
-    # pi = pi_k at a renewal, so the mirror term vanishes and the two rewards coincide
-    assert torch.allclose(r_direct, r_vmd, atol=1e-5)
-    r_vmd.sum().backward()
+    b_vmd = rollout_bonus(mirror, actor, obs)
+    # pi = pi_k at a renewal, so the mirror term vanishes and the two bonuses coincide
+    assert torch.allclose(b_direct, b_vmd, atol=1e-5)
+    b_vmd.sum().backward()
     assert torch.isfinite(obs['obs'].grad).all()
     assert obs['obs'].grad[:, -3:-1].abs().sum() > 0  # the state part reaches the features
     assert all(torch.isfinite(p.grad).all() for p in actor.parameters() if p.grad is not None)
 
 
+def test_state_bonus_is_minus_w_log_density_and_favours_rare_states():
+    agent, actor = make_agent('direct', w=0.5, n=2)
+    obs = torch.zeros(2, 40)
+    obs[1, -3:-1] = torch.tensor([2.5, 0.0])  # far out in the tail of the keys
+    b = rollout_bonus(agent, actor, {'obs': obs})
+    expected = -0.5 * vmd.kde_log_density(obs[:, -3:-1], agent.vmd_keys, agent.vmd_h)
+    assert torch.allclose(b, expected) and b[1] > b[0]
+    assert torch.equal(agent.vmd_feat_buf[0, :2], obs[:, -3:-1])
+
+
 def test_vmd_penalizes_moving_away_from_the_reference():
     obs = {'obs': torch.randn(256, 40)}
-    mirror, actor = make_agent('vmd', tau=1.0, L=4.0, n=256)
+    mirror, actor = make_agent('vmd', n=256)
     with torch.no_grad():
         for p in actor.mu.parameters():
             p.add_(0.5)  # move pi away from pi_k
     direct, _ = make_agent('direct', n=256)
     torch.manual_seed(2)
-    r_vmd = rollout_reward(mirror, actor, obs).mean()
+    b_vmd = rollout_bonus(mirror, actor, obs).mean()
     torch.manual_seed(2)
-    r_direct = rollout_reward(direct, actor, obs).mean()
-    # the difference is -(L - tau) * E log(pi / pi_k) = -(L - tau) * KL < 0
-    assert r_vmd < r_direct
+    b_direct = rollout_bonus(direct, actor, obs).mean()
+    # the difference is -L * E log(pi / pi_k) = -L * KL < 0
+    assert b_vmd < b_direct
 
 
 def test_log_ratio_refuses_a_stale_tanh_cache():

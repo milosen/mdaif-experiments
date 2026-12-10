@@ -1,6 +1,6 @@
-# deep_vmd: as DFlexAntArenaDirect, but one mirror step every `period` iterations. The density estimate
-# and the reference pi_k are frozen within a step, and the reward is the induced reward at nu_k plus
-# the mirror term -L * log(pi / pi_k). Step size 1 / L.
+# deep_vmd, VMD: as DFlexAntArenaDirect, but one mirror step every `period` iterations. mu_hat = mu_k and the
+# reference pi_k are frozen within a step, and the bonus gains the mirror term -L * log(pi / pi_k). Step size 1 / L.
+# SAPO's action entropy stays on, so each step is the entropy-regularized mirror step.
 defaults:
   - DFlexAntArenaDirect
   - _self_

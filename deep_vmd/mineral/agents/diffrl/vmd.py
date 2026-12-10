@@ -1,18 +1,19 @@
-"""Pieces of visitation mirror descent (VMD) that SHAC needs for the prior free energy.
+"""Pieces of visitation mirror descent (VMD) that SHAC/SAPO need for a state-entropy objective.
 
-The objective is the prior free energy of the thesis (Chapter 5) on a feature marginal,
+The benchmark objective is the task return plus the entropy of a feature marginal,
 
-    Gamma(nu) = KL(mu_phi || mu_target) + tau * E_mu KL(pi(.|s) || uniform),
+    J(nu) = <r, nu> + w * H(mu_phi),
 
-with mu_phi the law of the features phi(s) under the visitation nu. Its induced reward at nu_k is,
+with mu_phi the law of the features phi(s) under the visitation nu (optionally -w * KL(mu_phi || mu_target)
+with a target prior, the prior free energy of the thesis, Chapter 5). Its induced reward at nu_k is,
 up to a constant,
 
-    r_k(s, a) = log mu_target(phi(s)) - log mu_k(phi(s)) - tau * log pi_k(a|s).
+    r_k(s, a) = r(s, a) + w * (log mu_target - log mu_k)(phi(s)),   log mu_target = 0 without a target.
 
-This module provides the state part: the target density, a kernel density estimate of
-log mu_k that is differentiable in the query point (so that SHAC can backpropagate it through the
-simulator), a buffer of recent features that serves as the sample of mu_k, and a histogram estimate
-of KL(mu_phi || mu_target) for evaluation. The policy part lives in shac.py.
+This module provides the state part: the target density, a kernel density estimate of log mu_k that is
+differentiable in the query point (so that SHAC can backpropagate it through the simulator), a buffer
+of recent features that serves as the sample of mu_k, and histogram estimates of the entropy and of
+KL(mu_phi || mu_target) for monitoring. The policy part (the mirror term) lives in shac.py.
 """
 
 import math
@@ -104,12 +105,9 @@ class KeyBuffer:
 
 
 @torch.no_grad()
-def histogram_kl(samples, target, low, high, bins):
-    """KL(mu_hat || mu_target) on a square grid [low, high]^2, mu_hat the histogram of `samples`.
-
-    The target is discretized by its density at the cell centres, renormalized on the grid. Returns
-    (kl, outside), with `outside` the share of samples off the grid, which the estimate ignores.
-    """
+def histogram(samples, low, high, bins):
+    """Histogram of 2-d samples on the square grid [low, high]^2, flattened row-major (cell i * bins + j
+    is x in bin i, y in bin j). Returns (p, outside), p normalized over the samples on the grid."""
     assert samples.shape[-1] == 2
     width = (high - low) / bins
     idx = torch.floor((samples - low) / width).long()
@@ -118,7 +116,29 @@ def histogram_kl(samples, target, low, high, bins):
     counts = torch.zeros(bins * bins, device=samples.device)
     counts.index_add_(0, idx[:, 0] * bins + idx[:, 1], torch.ones(idx.shape[0], device=samples.device))
     p = counts / counts.sum().clamp_min(1.0)
+    return p, 1.0 - inside.float().mean().item()
 
+
+@torch.no_grad()
+def histogram_entropy(samples, low, high, bins):
+    """Plug-in differential entropy of 2-d samples, -sum p log p + log(cell area), and coverage, the
+    number of visited cells. Returns (entropy, coverage, outside)."""
+    p, outside = histogram(samples, low, high, bins)
+    mask = p > 0
+    cell_area = ((high - low) / bins) ** 2
+    entropy = -(p[mask] * p[mask].log()).sum().item() + math.log(cell_area)
+    return entropy, int(mask.sum().item()), outside
+
+
+@torch.no_grad()
+def histogram_kl(samples, target, low, high, bins):
+    """KL(mu_hat || mu_target) on a square grid [low, high]^2, mu_hat the histogram of `samples`.
+
+    The target is discretized by its density at the cell centres, renormalized on the grid. Returns
+    (kl, outside), with `outside` the share of samples off the grid, which the estimate ignores.
+    """
+    p, outside = histogram(samples, low, high, bins)
+    width = (high - low) / bins
     centres = low + width * (torch.arange(bins, device=samples.device, dtype=torch.float32) + 0.5)
     grid = torch.stack(torch.meshgrid(centres, centres, indexing='ij'), dim=-1).reshape(-1, 2)
     log_q = target.log_prob(grid)
@@ -126,8 +146,7 @@ def histogram_kl(samples, target, low, high, bins):
 
     mask = p > 0
     kl = (p[mask] * (torch.log(p[mask]) - log_q[mask])).sum()
-    outside = 1.0 - inside.float().mean()
-    return kl.item(), outside.item()
+    return kl.item(), outside
 
 
 def log_ratio(distr, ref_distr, actions):
