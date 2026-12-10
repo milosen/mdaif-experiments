@@ -31,6 +31,8 @@ def make_agent(mode, w=0.5, L=4.0, target=False, obs_dim=40, act_dim=8, n=16):
     a.vmd_keybuf = vmd.EpisodeKeyBuffer(horizon=10, num_envs=n, dim=2, max_keys=100)
     a.episode_lengths = torch.zeros(n, dtype=torch.long)
     a.vmd_kl_sum, a.vmd_kl_count = 0.0, 0
+    a.epoch, a.vmd_mirror_warmup = 0, 0
+    a._vmd_mirror_active = types.MethodType(SHAC._vmd_mirror_active, a)
     a.vmd_ref_actor = deepcopy(actor).requires_grad_(False)
     a.vmd_ref_encoder = lambda x: x['obs']
     a.vmd_ref_rms = None
@@ -208,3 +210,21 @@ def test_floor_multiplier_waits_for_warmup_then_rises_with_early_terminations():
     a.epoch = 240
     SHAC._vmd_outer_step(a)
     assert a.vmd_log_eta_bar == pytest.approx(0.0)  # no early terminations: - beta
+
+
+def test_mirror_term_is_off_during_its_warmup():
+    obs = {'obs': torch.randn(64, 40)}
+    mirror, actor = make_agent('vmd', n=64)
+    with torch.no_grad():
+        for p in actor.mu.parameters():
+            p.add_(0.5)  # pi != pi_k, so an active mirror term would change the bonus
+    direct, _ = make_agent('direct', n=64)
+    mirror.vmd_mirror_warmup, mirror.epoch = 200, 199
+    torch.manual_seed(4)
+    b_vmd = rollout_bonus(mirror, actor, obs)
+    torch.manual_seed(4)
+    b_direct = rollout_bonus(direct, actor, obs)
+    assert torch.allclose(b_vmd, b_direct) and mirror.vmd_kl_count == 0
+    mirror.epoch = 200
+    torch.manual_seed(4)
+    assert rollout_bonus(mirror, actor, obs).mean() < b_direct.mean() and mirror.vmd_kl_count == 64

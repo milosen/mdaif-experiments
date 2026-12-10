@@ -20,7 +20,7 @@ shac:
     # multiplier of P(early termination) <= target. SHAC cuts the bootstrap at early termination, so a
     # negative state term would otherwise make falling attractive.
     floor:
-      target: 0.05           # share of finished episodes that end early
+      target: 0.03           # share of finished episodes that end early (SAPO baseline, late training: 0-3%)
       eta_bar_init: 1.0      # in units of the per-step reward scale s = std(returns) / mean(length)
       eta_bar_max: 20.0
       every: 40              # iterations between multiplier updates (a multiple of period for VMD)

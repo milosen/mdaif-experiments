@@ -896,6 +896,7 @@ class SHAC(Agent):
     #   vmd:    the same with mu_hat = mu_k and the reference pi_k frozen for `period` iterations, plus the
     #           mirror term -L * log(pi / pi_k): one mirror step with step size 1 / L per period. With
     #           kl_target set, L is the multiplier of the trust region E KL(pi || pi_k) <= kl_target per step.
+    #           The mirror term is off for the first mirror_warmup iterations.
     # At a renewal pi = pi_k and the two coincide.
     #
     # Both may add the dual reward floor of Chapter 3 (vmd.floor): -r_floor = eta_bar * s on every step that
@@ -914,6 +915,7 @@ class SHAC(Agent):
         self.vmd_L = float(c.get('L', 0.0))
         self.vmd_period = int(c.get('period', 1))
         self.vmd_kl_target = c.get('kl_target', None)
+        self.vmd_mirror_warmup = int(c.get('mirror_warmup', 0))
         self.vmd_L_range = tuple(c.get('L_range', (1e-3, 1e3)))
         self.vmd_kl_sum, self.vmd_kl_count, self.vmd_last_kl = 0.0, 0, None
         self.vmd_feature_slice = slice(*c.feature_slice)
@@ -999,6 +1001,7 @@ class SHAC(Agent):
         # a resumed run without saved VMD state renews at once, starting a mirror step mid-period
         missing = self.vmd_keys is None or (self.vmd_mode == 'vmd' and self.vmd_ref_actor is None)
         if missing or self.vmd_mode == 'direct' or self.epoch % self.vmd_period == 0:  # epoch counts from 0
+            # vmd_last_kl is only measured while the mirror term is on, so L stays put during the warmup
             if self.vmd_mode == 'vmd' and self.vmd_kl_target is not None and not missing and self.vmd_last_kl is not None:
                 self.vmd_L = vmd.adapt_L(self.vmd_L, self.vmd_last_kl, float(self.vmd_kl_target), *self.vmd_L_range)
             self.vmd_keys = self.vmd_keybuf.snapshot()
@@ -1025,7 +1028,7 @@ class SHAC(Agent):
         if self.vmd_target is not None:
             bonus = bonus + self.vmd_target.log_prob(feat)
         bonus = self.vmd_w * bonus
-        if self.vmd_mode == 'vmd' and self.vmd_L > 0:
+        if self._vmd_mirror_active():
             if self.vmd_ref_rms is not None:
                 ref_obs = {k: self.vmd_ref_rms[k].normalize(v) for k, v in raw_obs.items()}
             else:
@@ -1037,6 +1040,11 @@ class SHAC(Agent):
                 self.vmd_kl_count += ratio.numel()
             bonus = bonus - self.vmd_L * ratio
         return bonus
+
+    def _vmd_mirror_active(self):
+        """The mirror term is on in vmd mode from iteration mirror_warmup on: before it, the policy learns to
+        stand at SAPO's own pace, which has nothing to do with exploration. mu_k is still frozen per period."""
+        return self.vmd_mode == 'vmd' and self.vmd_L > 0 and self.epoch >= self.vmd_mirror_warmup
 
     @torch.no_grad()
     def _vmd_after_step(self, done):

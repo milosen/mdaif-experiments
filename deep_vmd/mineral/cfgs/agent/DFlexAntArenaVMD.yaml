@@ -11,4 +11,5 @@ shac:
     L: 1.0                   # initial; with kl_target set, adapted at each renewal
     kl_target: 0.05          # trust region E KL(pi || pi_k) per mirror step, nats summed over action dims
     L_range: [0.001, 1000.0]
+    mirror_warmup: 200       # no mirror term before this iteration: learning to stand at SAPO's pace
     period: 10

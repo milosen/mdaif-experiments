@@ -67,9 +67,10 @@ case "$STUDY" in
       VARIANTS+=("direct_$t agent=DFlexAntArenaDirect task.env.env_name=$E")
       VARIANTS+=("vmd_$t agent=DFlexAntArenaVMD task.env.env_name=$E")
     done ;;
-  # VMD ablation on the deceptive task: KL target x period, 3 seeds (18 runs)
+  # VMD ablation on the deceptive task: KL target x period, 3 seeds (18 runs). 0.01 keeps the trust region binding late
+  # in training (in the pilot, 0.05 bound only during the first ~100 iterations)
   ablation) SEEDS="${SEEDS_ABL:-1 2 3}"; VARIANTS=()
-    for eps in 0.02 0.05 0.2; do for k in 5 20; do
+    for eps in 0.01 0.05 0.2; do for k in 5 20; do
       VARIANTS+=("vmd_deceptive_kl${eps}_p${k} agent=DFlexAntArenaVMD task.env.env_name=ant_arena_deceptive agent.shac.vmd.kl_target=$eps agent.shac.vmd.period=$k")
     done; done ;;
   *) echo "unknown study $STUDY"; exit 1 ;;
