@@ -5,6 +5,7 @@ from omegaconf import OmegaConf
 
 DEFAULT_DFLEXENVS_KWARGS = {
     'ant': dict(env_name='AntEnv', episode_length=1000, MM_caching_frequency=16),
+    'ant_arena': dict(env_name='ArenaAntEnv', episode_length=1000, MM_caching_frequency=16),  # deep_vmd
     'cartpoleswingup': dict(env_name='CartPoleSwingUpEnv', episode_length=240, MM_caching_frequency=4),
     'cheetah': dict(env_name='CheetahEnv', episode_length=1000, MM_caching_frequency=16),
     'hopper': dict(env_name='HopperEnv', episode_length=1000, MM_caching_frequency=16),
@@ -30,7 +31,12 @@ def make_envs(config):
 
     import dflex.envs as DFlexEnvs
 
-    env_fn = getattr(DFlexEnvs, env_name)
+    if env_name == 'ArenaAntEnv':  # deep_vmd
+        from .dflex_arena import make_arena_ant_cls
+
+        env_fn = make_arena_ant_cls()
+    else:
+        env_fn = getattr(DFlexEnvs, env_name)
     env = env_fn(
         num_envs=num_envs,
         device=config.sim_device,
